@@ -1,4 +1,5 @@
 //! Общее ядро для stdio и встраивания. Никаких зависимостей от PIM или Tauri.
+mod details;
 mod dump;
 pub mod epf;
 mod http;
@@ -48,10 +49,17 @@ impl Server {
                 props[k] = match k {
                     "limit" => json!({"type":"integer","minimum":1,"maximum":1000}),
                     "include_references" | "cross_branch_only" => json!({"type":"boolean"}),
-                    "subsystem_content_limit" => {
+                    "subsystem_content_limit"
+                    | "predefined_limit"
+                    | "exchange_content_limit"
+                    | "common_content_limit" => {
                         json!({"type":"integer","minimum":1,"maximum":500})
                     }
-                    "offset" | "subsystem_content_offset" => json!({"type":"integer","minimum":0}),
+                    "offset"
+                    | "subsystem_content_offset"
+                    | "predefined_offset"
+                    | "exchange_content_offset"
+                    | "common_content_offset" => json!({"type":"integer","minimum":0}),
                     "parameters" | "organization" | "period" => json!({"type":"object"}),
                     "event" | "terms" => json!({"type":"array","items":{"type":"string"}}),
                     _ => json!({"type":"string"}),
@@ -128,7 +136,7 @@ impl Server {
             add(
                 "metadata_summary",
                 "Сводка XML. Укажите kind (configuration, object, subsystem), object_type и name",
-                "kind? object_type? name? subsystem_content_offset? subsystem_content_limit?",
+                "kind? object_type? name? subsystem_content_offset? subsystem_content_limit? predefined_limit? predefined_offset? exchange_content_limit? exchange_content_offset? common_content_limit? common_content_offset?",
             );
             add(
                 "find_event_subscriptions",
@@ -161,7 +169,8 @@ impl Server {
         {
             let valid = match schema["properties"][k]["type"].as_str() {
                 Some("integer") => v.as_u64().is_some_and(|n| match k.as_str() {
-                    "offset" | "subsystem_content_offset" => true,
+                    k if k == "offset" || k.ends_with("_offset") => true,
+                    k if k.ends_with("_limit") => (1..=500).contains(&n),
                     "spacing" => (16..=8192).contains(&n),
                     _ => (1..=1000).contains(&n),
                 }),
@@ -198,7 +207,9 @@ impl Server {
         let local = matches!(
             name,
             "metadata_summary" | "find_event_subscriptions" | "search_code" | "reload_dump"
-        ) || name == "get_form_structure" && self.dump.is_some();
+        ) || self.dump.is_some()
+            && (name == "get_form_structure"
+                || name == "get_object_structure" && args["object_type"] == "Subsystem");
         let value = if let Some(c) = &self.online
             && !local
         {

@@ -397,3 +397,35 @@ fn epf_pair_poll_result() {
         assert!(!bridge.paired())
     });
 }
+
+#[test]
+fn metadata_detail_pages() {
+    let f = Folder::new("details");
+    f.put("Configuration.xml","<MetaDataObject><Configuration><Properties><Name>Test</Name></Properties></Configuration></MetaDataObject>");
+    for (kind, name) in [
+        ("Catalog", "Demo"),
+        ("ExchangePlan", "Plan"),
+        ("ScheduledJob", "Job"),
+    ] {
+        f.put(&format!("{kind}s/{name}.xml"),&format!("<MetaDataObject><{kind}><Properties><Name>{name}</Name></Properties></{kind}></MetaDataObject>"))
+    }
+    f.put("Catalogs/Demo/Ext/Predefined.xml","<PredefinedData><Item><Name>A</Name><ChildItems><Item><Name>B</Name></Item></ChildItems></Item></PredefinedData>");
+    f.put("ExchangePlans/Plan/Ext/Content.xml","<ExchangePlanContent><Item><Metadata>Catalog.Demo</Metadata><AutoRecord>Allow</AutoRecord></Item></ExchangePlanContent>");
+    f.put(
+        "ScheduledJobs/Job/Ext/Schedule.xml",
+        "<JobSchedule><Schedule BeginTime='08:00:00'/></JobSchedule>",
+    );
+    let server = Server {
+        dump: Some(Dump::open(&f.0).unwrap()),
+        ..Default::default()
+    };
+    Runtime::new().unwrap().block_on(async{
+ let obj=server.call("metadata_summary",json!({"kind":"object","object_type":"Справочник","name":"Demo","predefined_offset":1,"predefined_limit":1})).await.unwrap();
+ assert_eq!(obj["predefined"]["total"],2);
+ assert_eq!(obj["predefined"]["items"][0]["parent"],"A");
+ let plan=server.call("metadata_summary",json!({"kind":"object","object_type":"ExchangePlan","name":"Plan"})).await.unwrap();
+ assert_eq!(plan["exchange_content"]["items"][0]["metadata"],"Catalog.Demo");
+ let job=server.call("metadata_summary",json!({"kind":"object","object_type":"ScheduledJob","name":"Job"})).await.unwrap();
+ assert_eq!(job["schedule"]["properties"][0]["value"],"08:00:00");
+ })
+}

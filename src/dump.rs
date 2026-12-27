@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 pub struct Dump(PathBuf);
-fn read(path: &Path) -> Result<String> {
+pub(crate) fn read(path: &Path) -> Result<String> {
     let mut s = String::new();
     fs::File::open(path)
         .map_err(|_| "Файл выгрузки недоступен")?
@@ -19,7 +19,7 @@ fn read(path: &Path) -> Result<String> {
     }
     Ok(s)
 }
-fn parse(s: &str) -> Result<Document<'_>> {
+pub(crate) fn parse(s: &str) -> Result<Document<'_>> {
     Document::parse_with_options(
         s,
         roxmltree::ParsingOptions {
@@ -29,7 +29,7 @@ fn parse(s: &str) -> Result<Document<'_>> {
     )
     .map_err(|_| "Ошибка XML выгрузки".into())
 }
-fn field<'a>(n: Node<'a, '_>, key: &str) -> &'a str {
+pub(crate) fn field<'a>(n: Node<'a, '_>, key: &str) -> &'a str {
     n.children()
         .find(|c| c.has_tag_name(key))
         .and_then(|c| c.text())
@@ -261,6 +261,9 @@ impl Dump {
                             .filter(|s| !s.is_empty())
                             .collect::<Vec<_>>()
                     )
+                }
+                if name == "metadata_summary" {
+                    details::extend(&mut summary, p, &self.0, &path, &xml, a)
                 }
                 return Ok(summary);
             }

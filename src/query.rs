@@ -27,7 +27,7 @@ pub fn prepare(a: &mut Value) -> Result<usize> {
                     || types.next().is_none()
                     || v["uuid"]
                         .as_str()
-                        .is_none_or(|u| uuid::Uuid::parse_str(u).is_err())
+                        .is_none_or(|u| !uuid::Uuid::parse_str(u).is_ok_and(|id| !id.is_nil()))
                 {
                     return Err("Для ссылки укажите catalog_name или document_name и uuid".into());
                 }

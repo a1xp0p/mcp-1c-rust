@@ -92,9 +92,20 @@ impl Connection {
                 ("query", true)
             }
             "get_event_log" => {
-                if a["limit"].is_null() {
-                    a["limit"] = json!(100)
+                // Неизвестный или пустой фильтр может незаметно расширить объём выдачи.
+                if a["level"].as_str().is_some_and(|s| {
+                    !matches!(s, "Ошибка" | "Предупреждение" | "Информация" | "Примечание")
+                }) || ["user", "start_date", "end_date"]
+                    .iter()
+                    .any(|k| a[*k].as_str().is_some_and(|s| s.trim().is_empty()))
+                    || a["event"].as_array().is_some_and(|v| {
+                        v.iter()
+                            .any(|s| s.as_str().unwrap_or_default().trim().is_empty())
+                    })
+                {
+                    return Err("Проверьте фильтры журнала регистрации".into());
                 }
+                a["limit"] = json!(a["limit"].as_u64().unwrap_or(50).min(500));
                 ("eventlog", true)
             }
             _ => return Err("Этот вызов требует XML-выгрузку".into()),

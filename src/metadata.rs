@@ -74,3 +74,40 @@ pub fn page(mut obj: Value, a: &Value) -> Result<Value> {
     obj["subsystem_content_offset"] = json!(offset);
     Ok(obj)
 }
+
+// Даже у большой формы модель может запросить отдельную страницу элементов.
+// Заголовок и источник сохраняем, чтобы одинаковые формы не спутать при продолжении.
+pub fn section(mut value: Value, args: &Value) -> Result<Value> {
+    let Some(key) = args["section"].as_str() else {
+        if args.get("offset").is_some() || args.get("limit").is_some() {
+            return Err("Укажите section для разбивки на страницы".into());
+        }
+        return Ok(value);
+    };
+    if let Some(forms) = value.as_array_mut() {
+        for f in forms {
+            *f = section(f.take(), args)?
+        }
+        return Ok(value);
+    }
+    let mut out = json!({});
+    for field in ["form", "object", "extension", "path", "sha256"] {
+        if let Some(v) = value.get_mut(field) {
+            out[field] = v.take()
+        }
+    }
+    let source = value
+        .as_object_mut()
+        .and_then(|v| v.remove(key))
+        .ok_or("Нет такого раздела в структуре")?;
+    if let Value::Array(rows) = source {
+        let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+        let limit = args["limit"].as_u64().unwrap_or(50) as usize;
+        out["total"] = json!(rows.len());
+        out["offset"] = json!(offset);
+        out[key] = Value::Array(rows.into_iter().skip(offset).take(limit).collect());
+    } else {
+        out[key] = source
+    }
+    Ok(out)
+}

@@ -6,6 +6,7 @@ pub struct Connection {
     url: Url,
     bridge: Option<epf::Bridge>,
     client: Client,
+    max_mib: usize,
     user: String,
     password: String,
 }
@@ -28,15 +29,29 @@ impl Connection {
         Ok(u)
     }
     pub fn new(base: &str, user: String, password: String) -> Result<Self> {
+        Self::with_limits(base, user, password, 30, 16)
+    }
+    /// Предел задаётся для всего ответа, в том числе переданного частями без Content-Length.
+    pub fn with_limits(
+        base: &str,
+        user: String,
+        password: String,
+        timeout: u64,
+        max_mib: usize,
+    ) -> Result<Self> {
+        if !(1..=3600).contains(&timeout) || !(1..=512).contains(&max_mib) {
+            return Err("Укажите таймаут 1–3600 с и размер 1–512 МиБ".into());
+        }
         let url = Self::endpoint(base)?;
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(30))
+            .timeout(Duration::from_secs(timeout))
             .build()
             .map_err(|_| "Ошибка HTTP-клиента")?;
         Ok(Self {
             url,
             bridge: None,
+            max_mib,
             client,
             user,
             password,
@@ -142,18 +157,31 @@ impl Connection {
         if !self.user.is_empty() {
             r = r.basic_auth(&self.user, Some(&self.password))
         }
-        let mut resp = r
-            .send()
-            .await
-            .map_err(|_| "Сервис 1С недоступен. Проверьте адрес и сертификат")?;
+        let mut resp = r.send().await.map_err(|e| {
+            if e.is_timeout() {
+                "Истёк таймаут HTTP-запроса к 1С"
+            } else {
+                "Сервис 1С недоступен. Проверьте адрес и сертификат"
+            }
+        })?;
         if !resp.status().is_success() {
             return Err(format!("1С вернула HTTP {}", resp.status().as_u16()));
         }
+        let limit = self.max_mib * 1024 * 1024;
+        let too_large = || format!("Ответ 1С больше {} МиБ", self.max_mib);
+        if resp.content_length().is_some_and(|n| n > limit as u64) {
+            return Err(too_large());
+        }
         let mut bytes = Vec::new();
-        while let Some(b) = resp.chunk().await.map_err(|_| "Ошибка чтения ответа")?
-        {
-            if bytes.len() + b.len() > 16 * 1024 * 1024 {
-                return Err("Ответ 1С больше 16 МиБ".into());
+        while let Some(b) = resp.chunk().await.map_err(|e| {
+            if e.is_timeout() {
+                "Истёк таймаут HTTP-запроса к 1С"
+            } else {
+                "Ошибка чтения ответа"
+            }
+        })? {
+            if bytes.len() + b.len() > limit {
+                return Err(too_large());
             }
             bytes.extend_from_slice(&b)
         }

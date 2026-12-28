@@ -74,15 +74,18 @@ fn files(root: &Path, ext: &str) -> Result<Vec<PathBuf>> {
 impl Dump {
     pub fn open(root: &Path) -> Result<Self> {
         let d = Self(root.canonicalize().map_err(|_| "Проверьте папку XML")?);
-        d.call("get_configuration_info", &json!({}))?;
+        if d.0.join("Configuration.xml").is_file() {
+            d.config(&d.0)?;
+        } else if extensions::Layout::discover(&d.0, &files(&d.0, "xml")?)?
+            .entries
+            .is_empty()
+        {
+            return Err("Нет Configuration.xml или вложенных расширений".into());
+        }
         Ok(d)
     }
-    pub(crate) fn call(&self, name: &str, a: &Value) -> Result<Value> {
-        if name == "search_code" {
-            return self.search(a);
-        }
-        let config = self
-            .0
+    fn config(&self, root: &Path) -> Result<String> {
+        let config = root
             .join("Configuration.xml")
             .canonicalize()
             .map_err(|_| "Нет Configuration.xml")?;
@@ -90,6 +93,32 @@ impl Dump {
             return Err("Ссылка за пределы выгрузки".into());
         }
         let data = read(&config)?;
+        info(&parse(&data)?)?;
+        Ok(data)
+    }
+    pub(crate) fn call(&self, name: &str, a: &Value) -> Result<Value> {
+        let xmls = files(&self.0, "xml")?;
+        let layout = extensions::Layout::discover(&self.0, &xmls)?;
+        if name == "list_extensions" {
+            return Ok(json!(layout.entries));
+        }
+        let root = layout.select(&self.0, a)?;
+        if name == "search_code" {
+            return Ok(layout.annotate(&self.0, self.search(a, &layout)?));
+        }
+        if !root.join("Configuration.xml").is_file()
+            && root == self.0
+            && matches!(name, "get_configuration_info" | "reload_dump")
+        {
+            return Ok(json!({"name":"Контейнер расширений","extensions":layout.entries}));
+        }
+        let data = if root != self.0 && !root.join("Configuration.xml").is_file() {
+            String::from(
+                "<MetaDataObject><Configuration><Properties/></Configuration></MetaDataObject>",
+            )
+        } else {
+            self.config(root)?
+        };
         let doc = parse(&data)?;
         let conf = info(&doc)?;
         if matches!(name, "get_configuration_info" | "reload_dump") {
@@ -133,9 +162,12 @@ impl Dump {
             )
         };
         let mut result = vec![];
-        for path in files(&self.0, "xml")? {
+        for path in xmls {
+            if layout.owner(&path).is_none_or(|(dir, _)| dir != root) {
+                continue;
+            }
             let rel = path
-                .strip_prefix(&self.0)
+                .strip_prefix(root)
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
@@ -143,27 +175,28 @@ impl Dump {
             match name {
                 "get_form_structure" => {
                     let (kind, obj) = target.split_once('.').ok_or("Нужен вид объекта")?;
-                    let folder = match kind {
-                        "Catalog" => "Catalogs",
-                        "Document" => "Documents",
-                        "DataProcessor" => "DataProcessors",
-                        "Report" => "Reports",
-                        "InformationRegister" => "InformationRegisters",
-                        _ => return Err("Вид формы не поддерживается".into()),
+                    let parts: Vec<_> = rel.split('/').collect();
+                    let form = match parts.as_slice() {
+                        [folder, id, "Forms", form, "Ext", "Form.xml"]
+                            if metadata::kind(folder) == kind && *id == obj =>
+                        {
+                            *form
+                        }
+                        ["CommonForms", id, "Ext", "Form.xml"]
+                            if kind == "CommonForm" && *id == obj =>
+                        {
+                            *id
+                        }
+                        _ => continue,
                     };
-                    if !rel.starts_with(&format!("{folder}/{obj}/Forms/"))
-                        || !rel.ends_with("/Ext/Form.xml")
-                    {
-                        continue;
-                    }
-                    let form = rel.split('/').nth(3).unwrap_or_default();
                     if a["form_name"].as_str().is_some_and(|s| s != form) {
                         continue;
                     }
                     let xml = read(&path)?;
-                    let d = parse(&xml)?;
-                    let elements:Vec<_>=d.descendants().filter(|n|n.has_attribute("name")||n.has_tag_name("Event")).map(|n|json!({"kind":n.tag_name().name(),"name":n.attribute("name"),"parent":n.ancestors().skip(1).find_map(|p|p.attribute("name")),"handler":n.text().map(str::trim)})).collect();
-                    result.push(json!({"form":form,"elements":elements}));
+                    let mut detail = forms::describe(&parse(&xml)?, form)?;
+                    detail["path"] = json!(rel);
+                    detail["extension"] = a["extension"].clone();
+                    result.push(detail);
                     continue;
                 }
                 "find_event_subscriptions" if !rel.starts_with("EventSubscriptions/") => continue,
@@ -221,9 +254,14 @@ impl Dump {
                 && (format!("{kind}.{qualified}") == target || format!("{kind}.{id}") == target)
             {
                 let fields:Vec<_>=obj.descendants().filter(|n|n.has_tag_name("Properties")&&*n!=p).map(|n|{
- let types:Vec<_>=n.descendants().filter(|t|t.has_tag_name("Type")).filter_map(|t|t.text()).map(str::trim).filter(|s|!s.is_empty()).collect();
- json!({"kind":n.parent_element().unwrap().tag_name().name(),"name":field(n,"Name"),"types":types})
- }).collect();
+                    let owner=n.parent_element().unwrap();
+                    let parent=owner.ancestors().skip(1).find_map(|ancestor|ancestor.children().find(|c|c.has_tag_name("Properties")).map(|c|field(c,"Name")));
+                    let mut qualifiers=json!({});
+                    for t in n.children().filter(|c|c.has_tag_name("Type")).flat_map(|t|t.children()).filter(|c|c.tag_name().name().ends_with("Qualifiers")){
+                        qualifiers[t.tag_name().name()]=forms::props(t)
+                    }
+                    json!({"kind":owner.tag_name().name(),"name":field(n,"Name"),"types":forms::types(n),"parent":parent,"properties":forms::props(n),"qualifiers":qualifiers})
+                }).collect();
                 let content: Vec<_> = p
                     .descendants()
                     .filter(|n| {
@@ -239,6 +277,13 @@ impl Dump {
                     ("Dimension", "dimensions"),
                     ("Resource", "resources"),
                     ("EnumValue", "values"),
+                    ("AddressingAttribute", "addressing_attributes"),
+                    ("AccountingFlag", "accounting_flags"),
+                    (
+                        "ExtDimensionAccountingFlag",
+                        "ext_dimension_accounting_flags",
+                    ),
+                    ("Column", "columns"),
                 ] {
                     summary[key] = Value::Array(
                         fields
@@ -265,6 +310,23 @@ impl Dump {
                 if name == "metadata_summary" {
                     details::extend(&mut summary, p, &self.0, &path, &xml, a)
                 }
+                summary["extension"] = a["extension"].clone();
+                summary["path"] = json!(rel);
+                summary["object_properties"] = forms::props(p);
+                for part in summary["tabularParts"].as_array_mut().unwrap() {
+                    part["attributes"] = json!(
+                        fields
+                            .iter()
+                            .filter(|f| f["kind"] == "Attribute" && f["parent"] == part["name"])
+                            .collect::<Vec<_>>()
+                    )
+                }
+                summary["attributes"] = json!(
+                    fields
+                        .iter()
+                        .filter(|f| f["kind"] == "Attribute" && f["parent"] == id)
+                        .collect::<Vec<_>>()
+                );
                 return Ok(summary);
             }
         }
@@ -275,7 +337,7 @@ impl Dump {
             _ => Err("Объект не найден в выгрузке".into()),
         }
     }
-    fn search(&self, a: &Value) -> Result<Value> {
+    fn search(&self, a: &Value, layout: &extensions::Layout) -> Result<Value> {
         let q = a["query"].as_str().unwrap_or_default();
         let mode = a["mode"].as_str().unwrap_or("smart");
         let limit = a["limit"].as_u64().unwrap_or(50);
@@ -316,6 +378,25 @@ impl Dump {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            let Some((dir, extension)) = layout.owner(&path) else {
+                continue;
+            };
+            if dir != self.0 && extension.is_none() {
+                continue;
+            }
+            if a["extension"]
+                .as_str()
+                .is_some_and(|id| Some(id) != extension)
+            {
+                continue;
+            }
+            if a["namespace"].as_str().is_some_and(|ns| match ns {
+                "ext" => extension.is_none(),
+                "base" => extension.is_some(),
+                _ => true,
+            }) {
+                continue;
+            }
             if !search::selected(&rel, a) {
                 continue;
             }

@@ -7,6 +7,7 @@ use std::{
 fn main() -> Result<(), String> {
     #[cfg(feature = "project")]
     let mut project = String::new();
+    let mut bases = String::new();
     let mut epf = String::new();
     let mut args = env::args().skip(1);
     let clean = env::args().any(|a| a == "--no-mcp-env");
@@ -17,21 +18,26 @@ fn main() -> Result<(), String> {
             env::var(k).unwrap_or_default()
         }
     };
+    let mut timeout = setting("MCP_1C_REQUEST_TIMEOUT");
+    let mut size = setting("MCP_1C_MAX_RESPONSE_SIZE");
     let mut base = setting("MCP_1C_BASE_URL");
     let mut user = setting("MCP_1C_USER");
     let mut dump = setting("MCP_1C_DUMP");
     while let Some(k) = args.next() {
         let slot = match k.as_str() {
             "--stdio" | "--no-mcp-env" => continue,
+            "--bases" => &mut bases,
             "--epf-port" => &mut epf,
             #[cfg(feature = "project")]
             "--project-root" => &mut project,
+            "--request-timeout" => &mut timeout,
+            "--max-response-size" => &mut size,
             "--base" => &mut base,
             "--user" => &mut user,
             "--dump" => &mut dump,
             "--help" => {
                 println!(
-                    "mcp-1c-rust --stdio [--no-mcp-env] [--base URL --user USER | --epf-port 0] [--dump DIR] [--project-root DIR (feature project)]  (MCP_1C_PASSWORD)"
+                    "mcp-1c-rust --stdio [--bases FILE] [--no-mcp-env] [--base URL --user USER | --epf-port 0] [--request-timeout SEC] [--max-response-size MiB] [--dump DIR] [--project-root DIR (feature project)]  (MCP_1C_PASSWORD)"
                 );
                 return Ok(());
             }
@@ -40,6 +46,20 @@ fn main() -> Result<(), String> {
         *slot = args.next().ok_or("Пропущено значение")?;
     }
     let mut server = Server::default();
+    if !bases.is_empty() {
+        if !base.is_empty() || !dump.is_empty() || !epf.is_empty() {
+            return Err("Для --bases уберите одиночное подключение".into());
+        }
+        #[cfg(feature = "project")]
+        if !project.is_empty() {
+            return Err("Запись в проект недоступна с --bases".into());
+        }
+        let config =
+            std::fs::read_to_string(bases).map_err(|_| "Не удалось прочитать список баз")?;
+        let rows = serde_json::from_str(config.trim_start_matches('\u{feff}'))
+            .map_err(|_| "Ошибка JSON подключений")?;
+        server = Server::from_bases(&rows, |key| if clean { None } else { env::var(key).ok() })?;
+    }
     if !epf.is_empty() {
         if !base.is_empty() {
             return Err("Выберите HTTP или EPF".into());
@@ -53,7 +73,21 @@ fn main() -> Result<(), String> {
         server.online = Some(Connection::local(bridge)?)
     }
     if !base.is_empty() {
-        server.online = Some(Connection::new(&base, user, setting("MCP_1C_PASSWORD"))?)
+        server.online = Some(Connection::with_limits(
+            &base,
+            user,
+            setting("MCP_1C_PASSWORD"),
+            if timeout.is_empty() {
+                30
+            } else {
+                timeout.parse().map_err(|_| "Проверьте таймаут")?
+            },
+            if size.is_empty() {
+                16
+            } else {
+                size.parse().map_err(|_| "Проверьте размер ответа")?
+            },
+        )?)
     }
     if !dump.is_empty() {
         server.dump = Some(Dump::open(Path::new(&dump))?)

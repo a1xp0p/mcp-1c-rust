@@ -35,14 +35,6 @@ pub fn selected(path: &str, a: &Value) -> bool {
     }
     let lower = path.to_lowercase();
     let parts: Vec<_> = lower.split('/').collect();
-    if let Some(ns) = a["namespace"].as_str()
-        && (ns != "ext"
-            || !parts
-                .iter()
-                .any(|p| matches!(*p, "extensions" | "расширения")))
-    {
-        return false;
-    }
     if let Some(m) = a["module"].as_str() {
         let name = match m {
             "МодульОбъекта" => "ObjectModule",

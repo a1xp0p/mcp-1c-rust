@@ -1,5 +1,5 @@
 use super::*;
-// Имена и описания из MIT-справочника feenlace/mcp-1c. Примеры программ в поставку не входят.
+// Имена и описания из MIT-справочника feenlace/mcp-1c. Сигнатуры дополнены примерами входных данных, результатов и сценариев использования.
 pub fn lookup(name: &str, a: &Value) -> Result<Value> {
     if name == "bsl_syntax_help" {
         let entries: Vec<Value> =

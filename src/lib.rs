@@ -1,7 +1,10 @@
 //! Общее ядро для stdio и встраивания. Никаких зависимостей от PIM или Tauri.
+mod bases;
 mod details;
 mod dump;
 pub mod epf;
+mod extensions;
+mod forms;
 mod http;
 mod metadata;
 #[cfg(feature = "project")]
@@ -20,6 +23,7 @@ pub type Result<T> = std::result::Result<T, String>;
 
 #[derive(Default)]
 pub struct Server {
+    pub bases: std::collections::BTreeMap<String, Server>,
     pub online: Option<Connection>,
     pub dump: Option<Dump>,
     #[cfg(feature = "project")]
@@ -29,6 +33,9 @@ pub struct Server {
 // Один реестр задаёт имена, доступность и проверку входа для обоих клиентов.
 impl Server {
     pub fn tools(&self) -> Vec<Value> {
+        if !self.bases.is_empty() {
+            return self.named_tools();
+        }
         let tools = Self::catalog(self.online.is_some(), self.dump.is_some());
         #[cfg(feature = "project")]
         if self.project.is_some() {
@@ -65,6 +72,29 @@ impl Server {
                     _ => json!({"type":"string"}),
                 };
             }
+            if dump
+                && matches!(
+                    name,
+                    "get_metadata_tree"
+                        | "get_object_structure"
+                        | "get_configuration_info"
+                        | "get_form_structure"
+                        | "metadata_summary"
+                        | "find_event_subscriptions"
+                        | "analyze_subsystems"
+                        | "search_code"
+                )
+            {
+                props["extension"] = json!({"type":"string","description":"Ключ из list_extensions. Без ключа поиск охватывает все модули, метаданные относятся к основной конфигурации."});
+            }
+            if matches!(
+                name,
+                "get_form_structure" | "get_object_structure" | "metadata_summary"
+            ) {
+                props["section"] = json!({"type":"string","description":"Раздел для постраничного чтения, например elements, attributes, commands, events, parameters, dynamic_lists, fields, tabularParts, properties"});
+                props["offset"] = json!({"type":"integer","minimum":0});
+                props["limit"] = json!({"type":"integer","minimum":1,"maximum":1000});
+            }
             list.push(json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":props,"required":required,"additionalProperties":false}}))
         };
         add(
@@ -74,7 +104,7 @@ impl Server {
         );
         add(
             "bsl_syntax_help",
-            "Справка BSL по русскому или английскому названию",
+            "Справка BSL по русскому или английскому названию, синтаксис, параметры и пример",
             "query",
         );
         if online || dump {
@@ -134,6 +164,11 @@ impl Server {
         }
         if dump {
             add(
+                "list_extensions",
+                "Вложенные расширения XML с однозначными ключами, именами и путями",
+                "",
+            );
+            add(
                 "metadata_summary",
                 "Сводка XML. Укажите kind (configuration, object, subsystem), object_type и name",
                 "kind? object_type? name? subsystem_content_offset? subsystem_content_limit? predefined_limit? predefined_offset? exchange_content_limit? exchange_content_offset? common_content_limit? common_content_offset?",
@@ -153,6 +188,17 @@ impl Server {
         list
     }
     pub async fn call(&self, name: &str, mut args: Value) -> Result<Value> {
+        if !self.bases.is_empty() {
+            let base = args
+                .as_object_mut()
+                .and_then(|a| a.remove("base"))
+                .ok_or("Укажите base")?;
+            let selected = base
+                .as_str()
+                .and_then(|key| self.bases.get(key))
+                .ok_or("Неизвестная база")?;
+            return Box::pin(selected.call(name, args)).await;
+        }
         let tool = self
             .tools()
             .into_iter()
@@ -204,12 +250,15 @@ impl Server {
                 json!({"configuration":config,"http":self.online.is_some(),"dump":self.dump.is_some()}),
             );
         }
-        let local = matches!(
-            name,
-            "metadata_summary" | "find_event_subscriptions" | "search_code" | "reload_dump"
-        ) || self.dump.is_some()
-            && (name == "get_form_structure"
-                || name == "get_object_structure" && args["object_type"] == "Subsystem");
+        let local = args.get("extension").is_some()
+            || name == "list_extensions"
+            || matches!(
+                name,
+                "metadata_summary" | "find_event_subscriptions" | "search_code" | "reload_dump"
+            )
+            || self.dump.is_some()
+                && (name == "get_form_structure"
+                    || name == "get_object_structure" && args["object_type"] == "Subsystem");
         let value = if let Some(c) = &self.online
             && !local
         {
@@ -221,7 +270,10 @@ impl Server {
                 .call(name, &args)?
         };
         match name {
-            "metadata_summary" | "get_object_structure" => metadata::page(value, &args),
+            "metadata_summary" | "get_object_structure" => {
+                metadata::section(metadata::page(value, &args)?, &args)
+            }
+            "get_form_structure" => metadata::section(value, &args),
             "get_metadata_tree" => tree(value, args["filter"].as_str().unwrap_or("")),
             "analyze_subsystems" => subsystems(&value, &args),
             _ => Ok(value),

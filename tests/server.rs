@@ -429,3 +429,188 @@ fn metadata_detail_pages() {
  assert_eq!(job["schedule"]["properties"][0]["value"],"08:00:00");
  })
 }
+
+#[test]
+fn nested_extensions_and_form_details() {
+    let f = Folder::new("extensions");
+    f.put("Configuration.xml","<MetaDataObject><Configuration><Properties><Name>Demo</Name></Properties></Configuration></MetaDataObject>");
+    f.put("Catalogs/Goods.xml","<MetaDataObject><Catalog><Properties><Name>Goods</Name></Properties></Catalog></MetaDataObject>");
+    for path in ["wrapper/team/one", "wrapper/team/one/nested"] {
+        f.put(&format!("{path}/Configuration.xml"),"<MetaDataObject><Configuration><Properties><Name>Addon</Name><ObjectBelonging>Adopted</ObjectBelonging></Properties><ChildObjects><Catalog>Goods</Catalog></ChildObjects></Configuration></MetaDataObject>");
+        f.put(&format!("{path}/Catalogs/Goods/Ext/Module.bsl"), "marker");
+        f.put(&format!("{path}/Catalogs/Goods.xml"),r#"<MetaDataObject><Catalog><Properties><Name>Goods</Name></Properties><ChildObjects><TabularSection><Properties><Name>Prices</Name></Properties><ChildObjects><Attribute><Properties><Name>Price</Name><Type><Type>xs:decimal</Type><NumberQualifiers><Digits>8</Digits></NumberQualifiers></Type></Properties></Attribute></ChildObjects></TabularSection></ChildObjects></Catalog></MetaDataObject>"#);
+    }
+    f.put("wrapper/team/one/Catalogs/Goods/Forms/Card/Ext/Form.xml",r#"<Form><ChildItems><UsualGroup name="Main"><ChildItems><InputField name="Amount"><DataPath>Object.Amount</DataPath><Events><Event name="OnChange" callType="After">Changed</Event></Events></InputField></ChildItems></UsualGroup></ChildItems><Attributes><Attribute name="Object"><Type><Type>cfg:Catalog.Goods</Type></Type></Attribute></Attributes><Commands><Command name="Save"><Action>SaveAction</Action></Command></Commands></Form>"#);
+    let server = Server {
+        dump: Some(Dump::open(&f.0).unwrap()),
+        ..Default::default()
+    };
+    Runtime::new().unwrap().block_on(async {
+        let entries = server.call("list_extensions", json!({})).await.unwrap();
+        assert_eq!(entries.as_array().unwrap().len(), 2);
+        let key = "Addon@/wrapper/team/one";
+        assert_eq!(entries[0]["extension"], key);
+        assert!(
+            server
+                .call("get_metadata_tree", json!({"extension":"Addon"}))
+                .await
+                .is_err()
+        );
+        let hits = server
+            .call("search_code", json!({"query":"marker","namespace":"ext"}))
+            .await
+            .unwrap();
+        assert_eq!(hits.as_array().unwrap().len(), 2);
+        assert_ne!(hits[0]["extension"], hits[1]["extension"]);
+        let hits = server
+            .call(
+                "search_code",
+                json!({"query":"marker","extension":key,"mode":"exact"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hits.as_array().unwrap().len(), 1);
+        let args = json!({"object_type":"Catalog","object_name":"Goods","extension":key});
+        let form = server
+            .call("get_form_structure", args.clone())
+            .await
+            .unwrap();
+        assert_eq!(form[0]["elements"][1]["parent"], "Main");
+        assert_eq!(form[0]["events"][0]["call_type"], "After");
+        assert_eq!(form[0]["events"][0]["owner"], "Amount");
+        assert_eq!(form[0]["commands"][0]["action"], "SaveAction");
+        assert_eq!(form[0]["attributes"][0]["types"][0], "cfg:Catalog.Goods");
+        let mut page = args.clone();
+        page["section"] = json!("elements");
+        page["offset"] = json!(1);
+        page["limit"] = json!(1);
+        let result = server.call("get_form_structure", page).await.unwrap();
+        assert_eq!(result[0]["elements"], json!([form[0]["elements"][1]]));
+        assert_eq!(
+            result[0]["total"],
+            form[0]["elements"].as_array().unwrap().len()
+        );
+        let obj = server.call("get_object_structure", args).await.unwrap();
+        assert_eq!(
+            obj["tabularParts"][0]["attributes"][0]["qualifiers"]["NumberQualifiers"]["Digits"],
+            "8"
+        );
+        assert_eq!(
+            server
+                .call(
+                    "get_object_structure",
+                    json!({"object_type":"Catalog","object_name":"Goods"})
+                )
+                .await
+                .unwrap()["fields"],
+            json!([])
+        );
+    })
+}
+
+#[test]
+fn hybrid_and_named_sources() {
+    let f = Folder::new("hybrid");
+    f.put("Configuration.xml","<MetaDataObject><Configuration><Properties><Name>Offline</Name></Properties></Configuration></MetaDataObject>");
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", socket.local_addr().unwrap());
+    let peer = std::thread::spawn(move || {
+        let (mut stream, _) = socket.accept().unwrap();
+        let mut reader = BufReader::new(&stream);
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            assert!(reader.read_line(&mut head).unwrap() > 0)
+        }
+        assert!(head.starts_with("GET /configuration "));
+        let body = r#"{"name":"Online"}"#;
+        write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+    });
+    let s = Server::from_bases(
+        &json!([{"name":"Live","base":url,"dump":f.0},{"name":"Copy","dump":f.0}]),
+        |_| None,
+    )
+    .unwrap();
+    Runtime::new().unwrap().block_on(async {
+        assert!(s.call("get_configuration_info", json!({})).await.is_err());
+        assert_eq!(
+            s.call("get_configuration_info", json!({"base":"Live"}))
+                .await
+                .unwrap()["name"],
+            "Online"
+        );
+        assert_eq!(
+            s.call("metadata_summary", json!({"base":"Live"}))
+                .await
+                .unwrap()["configuration"]["name"],
+            "Offline"
+        );
+        assert_eq!(
+            s.call("get_configuration_info", json!({"base":"Copy"}))
+                .await
+                .unwrap()["name"],
+            "Offline"
+        );
+        assert!(
+            s.call("execute_query", json!({"base":"Copy","query":"SELECT 1"}))
+                .await
+                .is_err()
+        );
+    });
+    peer.join().unwrap()
+}
+
+#[test]
+fn http_limits() {
+    assert!(
+        Connection::with_limits("http://localhost", String::new(), String::new(), 0, 1).is_err()
+    );
+    assert!(
+        Connection::with_limits("http://localhost", String::new(), String::new(), 1, 513).is_err()
+    );
+    let rt = Runtime::new().unwrap();
+    for timeout in [true, false] {
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", socket.local_addr().unwrap());
+        let peer = std::thread::spawn(move || {
+            let (mut stream, _) = socket.accept().unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut headers).unwrap() > 0)
+            }
+            if timeout {
+                std::thread::sleep(std::time::Duration::from_millis(1300))
+            } else {
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 1048577\r\n\r\n").unwrap()
+            }
+        });
+        let s = Server {
+            online: Some(
+                Connection::with_limits(&url, String::new(), String::new(), 1, 1).unwrap(),
+            ),
+            ..Default::default()
+        };
+        let err = rt
+            .block_on(s.call("get_configuration_info", json!({})))
+            .unwrap_err();
+        assert!(
+            err.contains(if timeout {
+                "таймаут"
+            } else {
+                "1 МиБ"
+            }),
+            "{err}"
+        );
+        peer.join().unwrap()
+    }
+}
+#[test]
+fn reference_is_complete() {
+    let rows: Vec<Value> = serde_json::from_str(include_str!("../src/bsl.json")).unwrap();
+    assert_eq!(rows.len(), 200);
+    for row in rows {
+        for k in ["Name", "NameEn", "Syntax", "Parameters", "Example"] {
+            assert!(!row[k].as_str().unwrap().trim().is_empty(), "{row}")
+        }
+    }
+}

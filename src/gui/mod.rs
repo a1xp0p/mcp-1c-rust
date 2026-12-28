@@ -304,8 +304,9 @@ fn show(dir: PathBuf, test: bool) -> Result<()> {
     let ipc = proxy.clone();
     let window = WindowBuilder::new()
         .with_title(format!(
-            "mcp-1c-rust {}  ·  Настройки",
-            env!("CARGO_PKG_VERSION")
+            "mcp-1c-rust {}  ·  {}  ·  Настройки",
+            env!("CARGO_PKG_VERSION"),
+            env!("MCP_BUILD_DATE")
         ))
         .with_inner_size(LogicalSize::new(1130., 770.))
         .with_min_inner_size(LogicalSize::new(800., 560.))

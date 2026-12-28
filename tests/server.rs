@@ -771,3 +771,138 @@ fn cli_diagnostics_keep_stdout_clean() {
     assert_eq!(exported.as_array().unwrap().len(), 1);
     assert_eq!(exported[0]["response"][0]["NameEn"], "StrLen");
 }
+
+// Проверяем публичный маршрут MCP на минимальной вымышленной выгрузке с пространствами имён.
+fn indexed_sample() -> (Folder, Server) {
+    let f = Folder::new("index");
+    f.put("Configuration.xml","<MetaDataObject><Configuration><Properties><Name>Демо</Name></Properties></Configuration></MetaDataObject>");
+    f.put("Catalogs/Товар.xml",r#"<MetaDataObject xmlns="urn:demo"><Catalog uuid="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"><Properties><Name>Товар</Name><Comment>Учебная карточка</Comment></Properties></Catalog></MetaDataObject>"#);
+    f.put("Documents/Заказ.xml",r#"<MetaDataObject xmlns="urn:demo" xmlns:v="urn:types"><Document><Properties><Name>Заказ</Name><RegisterRecords><Item>AccumulationRegister.Запасы</Item></RegisterRecords></Properties><ChildObjects><TabularSection><Properties><Name>Строки</Name></Properties><ChildObjects><Attribute><Properties><Name>Позиция</Name><Type><v:Type>cfg:CatalogRef.Товар</v:Type></Type></Properties></Attribute></ChildObjects></TabularSection></ChildObjects></Document></MetaDataObject>"#);
+    f.put("Extensions/ДемоПлюс/Documents/Заказ.xml","<MetaDataObject><Document><Properties><Name>Заказ</Name></Properties></Document></MetaDataObject>");
+    f.put(
+        "Extensions/ДемоПлюс/Documents/Заказ/Ext/ObjectModule.bsl",
+        "// Первая\n// Вторая\n// Третья",
+    );
+    f.put("Reports/Сводка.xml","<MetaDataObject><Report><Properties><Name>Сводка</Name></Properties></Report></MetaDataObject>");
+    f.put("Reports/Сводка/Templates/СКД/Ext/Template.xml",r#"<DataCompositionSchema xmlns="urn:skd"><dataSet><name>Продажи</name><field><dataPath>Сумма</dataPath><field>Итого</field></field><query>ВЫБРАТЬ 1</query></dataSet><parameter><name>Дата</name></parameter></DataCompositionSchema>"#);
+    f.put("Roles/Чтение/Ext/Rights.xml",r#"<Rights xmlns="urn:rights"><object><name>Document.Заказ</name><right><name>Read</name><value>true</value><restrictionByCondition><condition>Где Код &lt; 10</condition></restrictionByCondition></right><right><name>Update</name><value>false</value></right></object><restrictionTemplate><name>Отбор</name><condition>Тест</condition></restrictionTemplate></Rights>"#);
+    let server = Server {
+        dump: Some(Dump::open(&f.0).unwrap()),
+        ..Default::default()
+    };
+    (f, server)
+}
+#[test]
+fn index_navigation_and_extensions() {
+    let (_f, server) = indexed_sample();
+    let rt = Runtime::new().unwrap();
+    let call = |name: &str, a| rt.block_on(server.call(name, a));
+    let found = call(
+        "find_object",
+        json!({"query":"{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}"}),
+    )
+    .unwrap();
+    assert_eq!(found["rows"][0]["object"], "Catalog.Товар");
+    let item = call("object_dossier", json!({"query":"документ.заказ"})).unwrap();
+    assert_eq!(item["movements"][0], "AccumulationRegister.Запасы");
+    assert_eq!(item["extensions"][0], "ДемоПлюс");
+    assert_eq!(item["modules"], json!([]));
+    assert_eq!(
+        call("object_dossier", json!({"query":"Товар"})).unwrap()["incoming"][0],
+        "Document.Заказ"
+    );
+    let ext = call(
+        "find_object",
+        json!({"query":"Заказ","extension":"ДемоПлюс"}),
+    )
+    .unwrap();
+    let path = &ext["rows"][0]["modules"][0];
+    assert!(call("read_module", json!({"path":path})).is_err());
+    assert!(call("read_module", json!({"path":"../bad.bsl"})).is_err());
+    assert_eq!(
+        call(
+            "read_module",
+            json!({"path":path,"extension":"ДемоПлюс","offset":1,"limit":1})
+        )
+        .unwrap()["text"],
+        "// Вторая"
+    );
+}
+#[test]
+fn index_rights_and_report() {
+    let (_f, server) = indexed_sample();
+    let rt = Runtime::new().unwrap();
+    let call = |name: &str, a| rt.block_on(server.call(name, a)).unwrap();
+    let rights = call(
+        "role_rights",
+        json!({"role":"чтение","query":"Документ.Заказ"}),
+    );
+    assert_eq!(rights["total"], 2);
+    assert_eq!(rights["rows"][0]["rls"][0]["condition"], "Где Код < 10");
+    assert_eq!(rights["rows"][1]["value"], "false");
+    assert_eq!(
+        call("role_rights", json!({"offset":2,"limit":1}))["rows"][0]["template"],
+        "Отбор"
+    );
+    let report = call("object_dossier", json!({"query":"Отчёт.Сводка"}));
+    assert_eq!(
+        report["schemas"][0]["datasets"][0]["fields"][0]["path"],
+        "Сумма"
+    );
+    assert_eq!(report["schemas"][0]["settings"][0]["name"], "Дата");
+}
+#[test]
+fn index_refresh_and_docs() {
+    let (f, server) = indexed_sample();
+    let rt = Runtime::new().unwrap();
+    let call = |name: &str, a| rt.block_on(server.call(name, a));
+    let md = call("object_markdown", json!({"query":"Заказ"})).unwrap();
+    assert!(
+        md["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("Строки | Позиция")
+    );
+    let out = f.0.join("docs");
+    let dump = server.dump.as_ref().unwrap();
+    assert_eq!(dump.export_docs(&out).unwrap(), 5);
+    assert!(dump.export_docs(&out).is_err());
+    assert!(
+        fs::read_to_string(out.join("README.md"))
+            .unwrap()
+            .contains("Catalog.Товар")
+    );
+    f.put("Catalogs/Товар.xml", "<broken");
+    call("reload_dump", json!({})).unwrap();
+    assert!(call("find_object", json!({"query":"Товар"})).is_err());
+    let status = call("index_status", json!({})).unwrap();
+    assert_eq!(status["errors"]["total"], 1);
+    assert_eq!(status["reused"], status["parsed_files"]);
+}
+
+#[test]
+fn mixed_index_keeps_local_scope() {
+    let (f, mut server) = indexed_sample();
+    server.online =
+        Some(Connection::new("http://localhost:1", String::new(), String::new()).unwrap());
+    f.put("Catalogs/Заказ.xml","<MetaDataObject><Catalog><Properties><Name>Заказ</Name></Properties></Catalog></MetaDataObject>");
+    f.put("Documents/Заказ/Ext/ObjectModule.bsl", "// Основной");
+    let path = "Extensions/ДемоПлюс/Documents/Заказ/Ext/ObjectModule.bsl";
+    f.put(path, "&Перед(\"Проверка\")");
+    let rt = Runtime::new().unwrap();
+    let call = |name: &str, a| rt.block_on(server.call(name, a));
+    assert_eq!(
+        call("find_object", json!({"query":"Заказ"})).unwrap()["total"],
+        2
+    );
+    assert!(call("object_dossier", json!({"query":"Заказ"})).is_err());
+    let fields = call(
+        "object_dossier",
+        json!({"query":"Document.Заказ","section":"fields","limit":1}),
+    )
+    .unwrap();
+    assert_eq!(fields["total"], 2);
+    let code = call("read_module", json!({"path":path,"extension":"ДемоПлюс"})).unwrap();
+    assert_eq!(code["hooks"][0]["method"], "Проверка");
+    assert_eq!(code["base_path"], "Documents/Заказ/Ext/ObjectModule.bsl");
+}

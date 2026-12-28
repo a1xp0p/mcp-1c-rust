@@ -11,6 +11,7 @@ mod forms;
 mod gui;
 mod help;
 mod http;
+mod index;
 #[cfg(all(windows, feature = "gui"))]
 pub mod launcher;
 mod metadata;
@@ -98,7 +99,10 @@ impl Server {
             }
             if matches!(
                 name,
-                "get_form_structure" | "get_object_structure" | "metadata_summary"
+                "get_form_structure"
+                    | "get_object_structure"
+                    | "metadata_summary"
+                    | "object_dossier"
             ) {
                 props["section"] = json!({"type":"string","description":"Раздел для постраничного чтения, например elements, attributes, commands, events, parameters, dynamic_lists, fields, tabularParts, properties"});
                 props["offset"] = json!({"type":"integer","minimum":0});
@@ -192,7 +196,41 @@ impl Server {
                 "Поиск в BSL. mode: exact, regex, smart или all_of (terms)",
                 "query? mode? terms? path? limit? offset? category? module? namespace?",
             );
-            add("reload_dump", "Повторно проверить каталог выгрузки", "");
+            add(
+                "reload_dump",
+                "Обновить индекс после изменения XML и состава файлов BSL",
+                "",
+            );
+            add(
+                "index_status",
+                "Состав индекса и ошибки XML",
+                "offset? limit?",
+            );
+            add(
+                "find_object",
+                "Метаданные и модули по имени, синониму, полному имени или GUID",
+                "query extension? limit? offset?",
+            );
+            add(
+                "read_module",
+                "Чтение BSL по path из поиска или modules. Для расширения укажите extension, offset с нуля",
+                "path extension? offset? limit?",
+            );
+            add(
+                "object_dossier",
+                "Связи, регистры движений и СКД отчёта. Укажите полное имя или GUID",
+                "query extension?",
+            );
+            add(
+                "role_rights",
+                "Явные права и RLS. role — имя роли, query — полное имя объекта. Без query также шаблоны и настройки",
+                "role? query? extension? offset? limit?",
+            );
+            add(
+                "object_markdown",
+                "Документация Markdown по полному имени или GUID",
+                "query extension?",
+            );
         }
         list
     }
@@ -306,7 +344,16 @@ impl Server {
             || name == "list_extensions"
             || matches!(
                 name,
-                "metadata_summary" | "find_event_subscriptions" | "search_code" | "reload_dump"
+                "metadata_summary"
+                    | "find_event_subscriptions"
+                    | "search_code"
+                    | "reload_dump"
+                    | "index_status"
+                    | "find_object"
+                    | "read_module"
+                    | "object_dossier"
+                    | "role_rights"
+                    | "object_markdown"
             )
             || self.dump.is_some()
                 && (name == "get_form_structure"

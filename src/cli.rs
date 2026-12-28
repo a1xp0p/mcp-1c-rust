@@ -8,6 +8,27 @@ use std::{
     path::Path,
 };
 pub fn run(skip: usize) -> Result<(), String> {
+    #[cfg(all(windows, feature = "gui"))]
+    if env::args().nth(skip).as_deref() == Some("--dump-extensions") {
+        let args: Vec<_> = env::args().skip(skip + 1).collect();
+        if args.len() != 3 {
+            return Err("--dump-extensions <платформа> <id базы> <новый каталог>".into());
+        }
+        println!(
+            "{}",
+            crate::launcher::dump_extensions(&args[0], &args[1], Path::new(&args[2]))?
+        );
+        return Ok(());
+    }
+    if env::args().nth(skip).as_deref() == Some("--export-docs") {
+        let paths: Vec<_> = env::args_os().skip(skip + 1).collect();
+        if paths.len() != 2 {
+            return Err("--export-docs <выгрузка> <новый каталог>".into());
+        }
+        let count = Dump::open(Path::new(&paths[0]))?.export_docs(Path::new(&paths[1]))?;
+        println!("Создано описаний: {count}");
+        return Ok(());
+    }
     // Только явный запуск редактора создаёт окно. Не перехватываем значения параметров stdio.
     #[cfg(all(windows, feature = "gui"))]
     if matches!(env::args().nth(skip).as_deref(), Some("-gui" | "--gui")) {

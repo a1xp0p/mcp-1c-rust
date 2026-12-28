@@ -3,9 +3,11 @@ pub fn help() {
         "mcp-1c-rust {} · сервер MCP для 1С\n",
         env!("CARGO_PKG_VERSION")
     );
+    println!("  --export-docs XML НОВЫЙ_КАТАЛОГ  Создать README.md и описания объектов.");
     #[cfg(all(windows, feature = "gui"))]
     println!(
         r#"Визуальная настройка Windows
+  --dump-extensions ПЛАТФОРМА ID НОВЫЙ_КАТАЛОГ  Выгрузить все CFE из базы через Конфигуратор.
   -gui, --gui                Открыть редактор. Запускается отдельно от stdio.
   --list-bases               Показать список запуска 1С в JSON и завершить работу.
   --credential UUID          Взять пароль из хранилища Windows по ссылке редактора.

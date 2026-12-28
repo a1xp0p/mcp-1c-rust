@@ -1,6 +1,6 @@
 [package]
 name = "mcp-1c-rust"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/a1xp0p/mcp-1c-rust"
@@ -31,3 +31,6 @@ serde = { version = "1", features = ["derive"], optional = true }
 default = ["gui"]
 gui = ["dep:encoding_rs","dep:wry","dep:tao","dep:windows","dep:keyring","dep:serde"]
 project = ["dep:image"]
+
+[build-dependencies]
+time = "0.3"

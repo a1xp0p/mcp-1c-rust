@@ -1,13 +1,18 @@
-//! Читаем файлы заново при каждом обращении. Аргументы модели никогда не становятся путями.
+//! Снимок списка файлов разделяют все инструменты одной базы.
 use super::*;
+use crate::index::Index;
 use roxmltree::{Document, Node};
+use std::sync::{Arc, Mutex};
 use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
 };
-pub struct Dump(PathBuf);
+pub struct Dump(PathBuf, Mutex<Option<Arc<Index>>>);
 pub(crate) fn read(path: &Path) -> Result<String> {
+    if !path.canonicalize().is_ok_and(|p| p == path) {
+        return Err("Путь изменён после индексации".into());
+    }
     let mut s = String::new();
     fs::File::open(path)
         .map_err(|_| "Файл выгрузки недоступен")?
@@ -43,9 +48,10 @@ fn info(doc: &Document) -> Result<Value> {
         .ok_or("Не найдена Configuration в XML")?;
     Ok(json!({"name":field(p,"Name"),"version":field(p,"Version"),"vendor":field(p,"Vendor")}))
 }
-fn files(root: &Path, ext: &str) -> Result<Vec<PathBuf>> {
+fn files(root: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
     let mut stack = vec![root.to_owned()];
-    let mut out = vec![];
+    let mut xml = vec![];
+    let mut bsl = vec![];
     while let Some(dir) = stack.pop() {
         for e in fs::read_dir(dir).map_err(|_| "Каталог недоступен")? {
             let e = e.map_err(|_| "Ошибка каталога")?;
@@ -60,26 +66,29 @@ fn files(root: &Path, ext: &str) -> Result<Vec<PathBuf>> {
             if t.is_dir() {
                 stack.push(path)
             } else if t.is_file()
-                && path
-                    .extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case(ext))
+                && let Some(ext) = path.extension()
             {
-                out.push(path)
+                if ext.eq_ignore_ascii_case("xml") {
+                    xml.push(path)
+                } else if ext.eq_ignore_ascii_case("bsl") {
+                    bsl.push(path)
+                }
             }
         }
     }
-    out.sort();
-    Ok(out)
+    xml.sort();
+    bsl.sort();
+    Ok((xml, bsl))
 }
 impl Dump {
     pub fn open(root: &Path) -> Result<Self> {
-        let d = Self(root.canonicalize().map_err(|_| "Проверьте папку XML")?);
+        let d = Self(
+            root.canonicalize().map_err(|_| "Проверьте папку XML")?,
+            Mutex::default(),
+        );
         if d.0.join("Configuration.xml").is_file() {
             d.config(&d.0)?;
-        } else if extensions::Layout::discover(&d.0, &files(&d.0, "xml")?)?
-            .entries
-            .is_empty()
-        {
+        } else if d.snapshot(false)?.layout.entries.is_empty() {
             return Err("Нет Configuration.xml или вложенных расширений".into());
         }
         Ok(d)
@@ -96,15 +105,43 @@ impl Dump {
         info(&parse(&data)?)?;
         Ok(data)
     }
+    // Снимок заменяется после завершения обхода. У параллельных читателей остаётся их версия.
+    fn snapshot(&self, reload: bool) -> Result<Arc<Index>> {
+        let mut guard = self.1.lock().map_err(|_| "Индекс недоступен")?;
+        if reload || guard.is_none() {
+            let (xml, bsl) = files(&self.0)?;
+            if self.0.join("Configuration.xml").is_file() {
+                self.config(&self.0)?;
+            }
+            let next = Index::build(&self.0, xml, bsl, guard.as_deref())?;
+            *guard = Some(Arc::new(next));
+        }
+        Ok(guard.as_ref().unwrap().clone())
+    }
+    pub fn export_docs(&self, out: &Path) -> Result<usize> {
+        self.snapshot(false)?.export(out)
+    }
     pub(crate) fn call(&self, name: &str, a: &Value) -> Result<Value> {
-        let xmls = files(&self.0, "xml")?;
-        let layout = extensions::Layout::discover(&self.0, &xmls)?;
+        let index = self.snapshot(name == "reload_dump")?;
+        if matches!(
+            name,
+            "index_status"
+                | "find_object"
+                | "read_module"
+                | "object_dossier"
+                | "role_rights"
+                | "object_markdown"
+        ) {
+            return index.call(name, a);
+        }
+        let xmls = &index.xml;
+        let layout = &index.layout;
         if name == "list_extensions" {
             return Ok(json!(layout.entries));
         }
         let root = layout.select(&self.0, a)?;
         if name == "search_code" {
-            return Ok(layout.annotate(&self.0, self.search(a, &layout)?));
+            return Ok(layout.annotate(&self.0, self.search(a, layout, &index.bsl)?));
         }
         if !root.join("Configuration.xml").is_file()
             && root == self.0
@@ -163,7 +200,7 @@ impl Dump {
         };
         let mut result = vec![];
         for path in xmls {
-            if layout.owner(&path).is_none_or(|(dir, _)| dir != root) {
+            if layout.owner(path).is_none_or(|(dir, _)| dir != root) {
                 continue;
             }
             let rel = path
@@ -192,7 +229,7 @@ impl Dump {
                     if a["form_name"].as_str().is_some_and(|s| s != form) {
                         continue;
                     }
-                    let xml = read(&path)?;
+                    let xml = read(path)?;
                     let mut detail = forms::describe(&parse(&xml)?, form)?;
                     detail["path"] = json!(rel);
                     detail["extension"] = a["extension"].clone();
@@ -208,7 +245,7 @@ impl Dump {
                 }
                 _ => {}
             }
-            let xml = read(&path)?;
+            let xml = read(path)?;
             let d = parse(&xml)?;
             let Some(obj) = d.root_element().children().find(Node::is_element) else {
                 continue;
@@ -308,7 +345,7 @@ impl Dump {
                     )
                 }
                 if name == "metadata_summary" {
-                    details::extend(&mut summary, p, &self.0, &path, &xml, a)
+                    details::extend(&mut summary, p, &self.0, path, &xml, a)
                 }
                 summary["extension"] = a["extension"].clone();
                 summary["path"] = json!(rel);
@@ -337,7 +374,7 @@ impl Dump {
             _ => Err("Объект не найден в выгрузке".into()),
         }
     }
-    fn search(&self, a: &Value, layout: &extensions::Layout) -> Result<Value> {
+    fn search(&self, a: &Value, layout: &extensions::Layout, paths: &[PathBuf]) -> Result<Value> {
         let q = a["query"].as_str().unwrap_or_default();
         let mode = a["mode"].as_str().unwrap_or("smart");
         let limit = a["limit"].as_u64().unwrap_or(50);
@@ -372,13 +409,13 @@ impl Dump {
         };
         let mut skip = a["offset"].as_u64().unwrap_or_default();
         let mut hits = vec![];
-        for path in files(&self.0, "bsl")? {
+        for path in paths {
             let rel = path
                 .strip_prefix(&self.0)
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
-            let Some((dir, extension)) = layout.owner(&path) else {
+            let Some((dir, extension)) = layout.owner(path) else {
                 continue;
             };
             if dir != self.0 && extension.is_none() {
@@ -400,7 +437,7 @@ impl Dump {
             if !search::selected(&rel, a) {
                 continue;
             }
-            let data = read(&path)?;
+            let data = read(path)?;
             if let Some(rank) = &mut ranker {
                 rank.scan(&rel, &data);
                 continue;

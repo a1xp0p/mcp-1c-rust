@@ -329,6 +329,45 @@ pub fn install(m: &Value) -> Result<Value> {
     }
     Ok(json!(results.join("\n")))
 }
+/// Только локальный CLI. Берём известную платформу и базу из списка запуска.
+/// Уникальный каталог исключает смешивание удалённых расширений с новой выгрузкой.
+pub fn dump_extensions(platform: &str, id: &str, out: &Path) -> Result<Value> {
+    let exe = platforms()
+        .into_iter()
+        .find(|p| p.to_str() == Some(platform))
+        .ok_or("Платформа не найдена в --list-bases")?;
+    let row = validate(&entries(), &[json!(id)])?.remove(0);
+    fs::create_dir(out).map_err(|_| "Укажите новый каталог для выгрузки")?;
+    let dir = std::path::absolute(out).map_err(|_| "Неверный путь выгрузки")?;
+    let status = Command::new(exe)
+        .creation_flags(0x08000000)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .arg("DESIGNER")
+        .arg(if row["kind"] == "file" { "/F" } else { "/S" })
+        .arg(row["target"].as_str().unwrap())
+        .args([
+            "/DisableStartupMessages",
+            "/DisableStartupDialogs",
+            "/DumpConfigToFiles",
+        ])
+        .arg(&dir)
+        .args(["-Format", "Hierarchical", "-AllExtensions"])
+        .status()
+        .map_err(|_| "Не удалось запустить Конфигуратор")?;
+    if !status.success() {
+        return Err("Выгрузка не завершена. Проверьте права, вход средствами ОС и лицензию. Каталог может быть неполным".into());
+    }
+    if fs::read_dir(&dir)
+        .map_err(|_| "Нет доступа к выгрузке")?
+        .next()
+        .is_none()
+    {
+        return Ok(json!([]));
+    }
+    crate::Dump::open(&dir)?.call("list_extensions", &json!({}))
+}
 #[cfg(test)]
 mod tests {
     use super::*;

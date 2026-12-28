@@ -1,4 +1,5 @@
 //! Общее ядро для stdio и встраивания. Никаких зависимостей от PIM или Tauri.
+mod analysis;
 mod bases;
 pub mod cli;
 mod details;
@@ -6,6 +7,8 @@ pub mod diagnostics;
 mod dump;
 pub mod epf;
 mod extensions;
+#[cfg(feature = "project")]
+mod external;
 mod forms;
 #[cfg(all(windows, feature = "gui"))]
 mod gui;
@@ -14,10 +17,13 @@ mod http;
 mod index;
 #[cfg(all(windows, feature = "gui"))]
 pub mod launcher;
+pub mod memory;
 mod metadata;
+mod platform;
 #[cfg(feature = "project")]
 pub mod project;
 mod prompts;
+mod queries;
 mod query;
 mod reference;
 pub mod rpc;
@@ -33,6 +39,7 @@ pub type Result<T> = std::result::Result<T, String>;
 pub struct Server {
     pub journal: diagnostics::Journal,
     pub label: String,
+    pub memory: Option<memory::Store>,
     pub bases: std::collections::BTreeMap<String, Server>,
     pub online: Option<Connection>,
     pub dump: Option<Dump>,
@@ -46,7 +53,10 @@ impl Server {
         if !self.bases.is_empty() {
             return self.named_tools();
         }
-        let tools = Self::catalog(self.online.is_some(), self.dump.is_some());
+        let mut tools = Self::catalog(self.online.is_some(), self.dump.is_some());
+        if let Some(store) = &self.memory {
+            tools.extend(store.tools())
+        }
         #[cfg(feature = "project")]
         if self.project.is_some() {
             return tools.into_iter().chain(project::tools()).collect();
@@ -64,7 +74,11 @@ impl Server {
                     required.push(k)
                 }
                 props[k] = match k {
-                    "limit" => json!({"type":"integer","minimum":1,"maximum":1000}),
+                    "result_indices" => {
+                        json!({"type":"array","items":{"type":"integer","minimum":0},"uniqueItems":true})
+                    }
+                    "timeout" => json!({"type":"integer","minimum":1,"maximum":120}),
+                    "row_limit" | "limit" => json!({"type":"integer","minimum":1,"maximum":1000}),
                     "include_references" | "cross_branch_only" => json!({"type":"boolean"}),
                     "subsystem_content_limit"
                     | "predefined_limit"
@@ -120,6 +134,23 @@ impl Server {
             "Справка BSL по русскому или английскому названию, синтаксис, параметры и пример",
             "query",
         );
+        add(
+            "platform_help",
+            "Поиск типов, методов и свойств в локальном shcntx_ru.hbk",
+            "query offset? limit?",
+        );
+        add(
+            "check_bsl",
+            "Статические предупреждения BSL, context client или server",
+            "code context?",
+        );
+        if dump {
+            add(
+                "method_calls",
+                "Объявления, входящие, исходящие вызовы и перехваты по имени Метод или Модуль.Метод",
+                "query path? extension? offset? limit?",
+            );
+        }
         if online || dump {
             add("get_configuration_info", "Сведения о конфигурации 1С", "");
             add(
@@ -148,7 +179,19 @@ impl Server {
                 "action object? object_type? cross_branch_only?",
             );
         }
+        if dump {
+            add(
+                "validate_query_offline",
+                "Локальная сверка запроса с метаданными, без выполнения",
+                "query extension?",
+            );
+        }
         if online {
+            add(
+                "query_package",
+                "Пакет SELECT через обновлённый HTTP-сервис. Индексы таблиц с нуля, parameters — объект типизированных значений",
+                "query parameters? result_indices? row_limit? timeout?",
+            );
             add(
                 "get_storage_structure",
                 "Таблицы и индексы объекта 1С",
@@ -304,6 +347,8 @@ impl Server {
             let valid = match schema["properties"][k]["type"].as_str() {
                 Some("integer") => v.as_u64().is_some_and(|n| match k.as_str() {
                     k if k == "offset" || k.ends_with("_offset") => true,
+                    "row_limit" => (1..=1000).contains(&n),
+                    "timeout" => (1..=120).contains(&n),
                     k if k.ends_with("_limit") => (1..=500).contains(&n),
                     "spacing" => (16..=8192).contains(&n),
                     _ => (1..=1000).contains(&n),
@@ -311,6 +356,9 @@ impl Server {
                 Some("boolean") => v.is_boolean(),
                 Some("string") => v.is_string(),
                 Some("object") => v.is_object(),
+                Some("array") if k == "result_indices" => v
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().all(Value::is_u64)),
                 Some("array") => v
                     .as_array()
                     .is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_string)),
@@ -320,13 +368,37 @@ impl Server {
                 return Err("Неизвестный параметр или неверный тип".into());
             }
         }
+        if name.starts_with("memory_") {
+            trace.source("memory");
+            return self
+                .memory
+                .as_ref()
+                .ok_or("Память отключена")?
+                .call(name, &args);
+        }
         metadata::normalize(&mut args);
+        if matches!(name, "platform_help" | "check_bsl") {
+            trace.source("BSL");
+            return if name == "platform_help" {
+                Ok(platform::book()?.lookup(&args))
+            } else {
+                analysis::check(&args)
+            };
+        }
         if matches!(name, "form_patterns" | "bsl_syntax_help") {
             trace.source("BSL");
             return reference::lookup(name, &args);
         }
         #[cfg(feature = "project")]
-        if matches!(name, "help_add" | "register_schema" | "image_grid") {
+        if matches!(
+            name,
+            "help_add"
+                | "register_schema"
+                | "image_grid"
+                | "external_init"
+                | "external_read"
+                | "external_edit"
+        ) {
             trace.source("project");
             return self
                 .project
@@ -342,6 +414,8 @@ impl Server {
         }
         let local = args.get("extension").is_some()
             || name == "list_extensions"
+            || name == "method_calls"
+            || name == "validate_query_offline"
             || matches!(
                 name,
                 "metadata_summary"

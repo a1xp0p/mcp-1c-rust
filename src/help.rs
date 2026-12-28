@@ -3,10 +3,16 @@ pub fn help() {
         "mcp-1c-rust {} · сервер MCP для 1С\n",
         env!("CARGO_PKG_VERSION")
     );
+    println!(
+        "  --memory-dir КАТАЛОГ --memory-id КЛЮЧ [--memory-write]  Заметки и общие шаблоны. С --bases ключом служит имя базы.\n  MCP_1C_HBK — путь к локальному shcntx_ru.hbk."
+    );
     println!("  --export-docs XML НОВЫЙ_КАТАЛОГ  Создать README.md и описания объектов.");
     #[cfg(all(windows, feature = "gui"))]
     println!(
         r#"Визуальная настройка Windows
+  --external-build ПЛАТФОРМА БАЗА XML НОВЫЙ_КАТАЛОГ  Собрать EPF/ERF.
+  --external-dump ПЛАТФОРМА БАЗА ФАЙЛ НОВЫЙ_КАТАЛОГ  Выгрузить EPF/ERF.
+  --external-run ПЛАТФОРМА БАЗА ФАЙЛ  Открыть доверенный EPF/ERF в 1С.
   --dump-extensions ПЛАТФОРМА ID НОВЫЙ_КАТАЛОГ  Выгрузить все CFE из базы через Конфигуратор.
   -gui, --gui                Открыть редактор. Запускается отдельно от stdio.
   --list-bases               Показать список запуска 1С в JSON и завершить работу.

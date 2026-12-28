@@ -45,7 +45,7 @@ pub fn prepare(a: &mut Value) -> Result<usize> {
     }
     Ok(dates)
 }
-fn valid_date(s: &str) -> bool {
+pub(crate) fn valid_date(s: &str) -> bool {
     if !s.is_ascii() || !matches!(s.len(), 10 | 19) {
         return false;
     }

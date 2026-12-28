@@ -14,6 +14,7 @@ use std::{
 };
 type Key = (String, String);
 pub struct Index {
+    graph: std::sync::OnceLock<analysis::Graph>,
     pub layout: Layout,
     pub xml: Vec<PathBuf>,
     pub bsl: Vec<PathBuf>,
@@ -183,6 +184,7 @@ impl Index {
     ) -> Result<Self> {
         let layout = Layout::discover(root, &xml)?;
         let mut idx = Self {
+            graph: Default::default(),
             layout,
             xml,
             bsl,
@@ -367,6 +369,35 @@ impl Index {
         }
         let q = key(s(&a["query"]));
         match name {
+            "validate_query_offline" => {
+                return queries::validate(a, |id| {
+                    let hits = self.lookup.get(&(scope.to_owned(), key(id)))?;
+                    hits.iter().find_map(|&i| {
+                        (key(s(&self.objects[i]["object"])) == key(id))
+                            .then(|| self.objects[i].clone())
+                    })
+                });
+            }
+            "method_calls" => {
+                return self
+                    .graph
+                    .get_or_init(|| {
+                        // Полный обход BSL нужен только для иерархии вызовов. reload_dump создаёт новый снимок.
+                        let mut graph = analysis::Graph::default();
+                        for (path, p) in &self.modules {
+                            graph.add(
+                                path,
+                                self.layout
+                                    .owner(p)
+                                    .and_then(|(_, k)| k)
+                                    .unwrap_or_default(),
+                                read(p),
+                            )
+                        }
+                        graph
+                    })
+                    .query(a);
+            }
             "index_status" => {
                 return Ok(
                     json!({"objects":self.objects.len(),"modules":self.modules.len(),"parsed_files":self.cache.len(),"reused":self.reused,"errors":page(self.errors.iter().map(|t|json!(t)).collect(),a)}),

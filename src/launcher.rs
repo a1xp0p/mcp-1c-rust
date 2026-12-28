@@ -329,6 +329,87 @@ pub fn install(m: &Value) -> Result<Value> {
     }
     Ok(json!(results.join("\n")))
 }
+/// Выгрузка и сборка для локальной тестовой базы. Запуск внешнего кода доступен только отдельной командой CLI.
+pub fn external(args: &[String]) -> Result<()> {
+    let mode = args[0].as_str();
+    let run = mode == "--external-run";
+    let build = mode == "--external-build";
+    if args.len() != if run { 4 } else { 5 } {
+        return Err("Укажите 1cv8.exe, каталог файловой базы, исходный файл и для сборки или выгрузки новый каталог".into());
+    }
+    let exe = platforms()
+        .into_iter()
+        .find(|p| p.to_str() == Some(&args[1]))
+        .ok_or("Проверьте платформу через --list-bases")?;
+    let base = std::path::absolute(&args[2]).map_err(|_| "Проверьте путь базы")?;
+    if !base.join("1Cv8.1CD").is_file() {
+        return Err("Нужна файловая база".into());
+    }
+    let src = std::path::absolute(&args[3]).map_err(|_| "Проверьте путь файла")?;
+    if !src.is_file() {
+        return Err("Нет исходного файла".into());
+    }
+    let suffix = src
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    if !build && !matches!(suffix.as_str(), "epf" | "erf") {
+        return Err("Нужен файл EPF или ERF".into());
+    }
+    let mut cmd = Command::new(exe);
+    cmd.arg(if run { "ENTERPRISE" } else { "DESIGNER" })
+        .arg("/F")
+        .arg(base);
+    if run {
+        cmd.arg("/Execute")
+            .arg(src)
+            .spawn()
+            .map_err(|_| "Запуск не удался")?;
+        return Ok(());
+    }
+    cmd.creation_flags(0x08000000)
+        .args(["/DisableStartupMessages", "/DisableStartupDialogs"]);
+    let out = std::path::absolute(&args[4]).map_err(|_| "Проверьте каталог результата")?;
+    let mut target = out.join(src.file_stem().unwrap());
+    if build {
+        let data = fs::read_to_string(&src).map_err(|_| "Ожидается XML")?;
+        let xml = crate::dump::parse(&data)?;
+        let tag = xml
+            .root_element()
+            .children()
+            .find(|n| n.is_element())
+            .ok_or("Нет описания объекта")?
+            .tag_name()
+            .name();
+        target.set_extension(match tag {
+            "ExternalReport" => "erf",
+            "ExternalDataProcessor" => "epf",
+            _ => return Err("Нужен внешний отчёт или обработка".into()),
+        });
+        cmd.arg("/LoadExternalDataProcessorOrReportFromFiles")
+            .arg(src)
+            .arg(&target);
+    } else {
+        cmd.arg("/DumpExternalDataProcessorOrReportToFiles")
+            .arg(&out)
+            .arg(src);
+    }
+    fs::create_dir(&out).map_err(|_| "Нужен новый каталог результата")?;
+    if !cmd.status().is_ok_and(|s| s.success()) {
+        return Err("Конфигуратор не завершил операцию. Проверьте лицензию, права и файлы".into());
+    }
+    if build && !target.metadata().is_ok_and(|m| m.len() > 0)
+        || !build
+            && !fs::read_dir(out)
+                .map_err(|_| "Нет выгрузки")?
+                .flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "xml"))
+    {
+        return Err("Результат не найден".into());
+    }
+    Ok(())
+}
 /// Только локальный CLI. Берём известную платформу и базу из списка запуска.
 /// Уникальный каталог исключает смешивание удалённых расширений с новой выгрузкой.
 pub fn dump_extensions(platform: &str, id: &str, out: &Path) -> Result<Value> {

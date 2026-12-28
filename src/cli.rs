@@ -9,6 +9,13 @@ use std::{
 };
 pub fn run(skip: usize) -> Result<(), String> {
     #[cfg(all(windows, feature = "gui"))]
+    if matches!(
+        env::args().nth(skip).as_deref(),
+        Some("--external-run" | "--external-build" | "--external-dump")
+    ) {
+        return crate::launcher::external(&env::args().skip(skip).collect::<Vec<_>>());
+    }
+    #[cfg(all(windows, feature = "gui"))]
     if env::args().nth(skip).as_deref() == Some("--dump-extensions") {
         let args: Vec<_> = env::args().skip(skip + 1).collect();
         if args.len() != 3 {
@@ -47,6 +54,10 @@ pub fn run(skip: usize) -> Result<(), String> {
     let mut export = String::new();
     let mut filter = Filter::default();
     let mut bases = String::new();
+    let mut memory_dir = String::new();
+    let mut memory_id = String::new();
+    let mut memory_write = false;
+    let mut memory_keys = std::collections::BTreeMap::new();
     let mut epf = String::new();
     let mut args = env::args().skip(skip);
     let clean = env::args().any(|a| a == "--no-mcp-env");
@@ -98,6 +109,12 @@ pub fn run(skip: usize) -> Result<(), String> {
             #[cfg(all(windows, feature = "gui"))]
             "--credential" => &mut credential,
             "--user" => &mut user,
+            "--memory-dir" => &mut memory_dir,
+            "--memory-id" => &mut memory_id,
+            "--memory-write" => {
+                memory_write = true;
+                continue;
+            }
             "--dump" => &mut dump,
             "--help" | "-h" => {
                 crate::help::help();
@@ -154,8 +171,30 @@ pub fn run(skip: usize) -> Result<(), String> {
         }
         let config =
             std::fs::read_to_string(bases).map_err(|_| "Не удалось прочитать список баз")?;
-        let rows = serde_json::from_str(config.trim_start_matches('\u{feff}'))
-            .map_err(|_| "Ошибка JSON подключений")?;
+        let mut rows: serde_json::Value =
+            serde_json::from_str(config.trim_start_matches('\u{feff}'))
+                .map_err(|_| "Ошибка JSON подключений")?;
+        // При переименовании базы можно сохранить ключ заметок независимо от имени подключения.
+        let mut used = std::collections::BTreeSet::new();
+        for row in rows.as_array_mut().ok_or("Ожидается список баз")? {
+            let name = row["name"]
+                .as_str()
+                .ok_or("Укажите имя базы")?
+                .trim()
+                .to_owned();
+            let id = match row.as_object_mut().unwrap().remove("memory_id") {
+                Some(v) => v
+                    .as_str()
+                    .ok_or("Укажите строковый memory_id")?
+                    .trim()
+                    .to_owned(),
+                None => name.clone(),
+            };
+            if id.is_empty() || !used.insert(id.clone()) {
+                return Err("Укажите уникальные ключи памяти".into());
+            }
+            memory_keys.insert(name, id);
+        }
         let lookup = |key: &str| if clean { None } else { env::var(key).ok() };
         #[cfg(all(windows, feature = "gui"))]
         {
@@ -220,6 +259,28 @@ pub fn run(skip: usize) -> Result<(), String> {
     #[cfg(feature = "project")]
     if !project.is_empty() {
         server.project = Some(crate::project::Project::open(Path::new(&project))?)
+    }
+    if !memory_dir.is_empty() {
+        if server.bases.is_empty() {
+            server.memory = Some(crate::memory::Store::open(
+                Path::new(&memory_dir),
+                &memory_id,
+                memory_write,
+            )?);
+        } else {
+            if !memory_id.is_empty() {
+                return Err("С --bases память разделяется по уникальному имени базы".into());
+            }
+            for (name, base) in &mut server.bases {
+                base.memory = Some(crate::memory::Store::open(
+                    Path::new(&memory_dir),
+                    &memory_keys[name],
+                    memory_write,
+                )?)
+            }
+        }
+    } else if memory_write || !memory_id.is_empty() {
+        return Err("Укажите --memory-dir".into());
     }
     server.journal = journal;
     server.label = "default".into();

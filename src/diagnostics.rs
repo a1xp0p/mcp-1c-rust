@@ -347,7 +347,11 @@ impl<'a> Trace<'a> {
             journal,
             generation: s.generation,
             start: Instant::now(),
-            bodies: s.bodies,
+            // Тексты заметок и исходников не должны попадать даже в подробный журнал.
+            bodies: s.bodies
+                && !tool.starts_with("memory_")
+                && !tool.starts_with("external_")
+                && !matches!(tool, "query_package" | "check_bsl"),
             pass,
             record: Value::Null,
         };

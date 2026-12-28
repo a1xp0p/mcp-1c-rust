@@ -77,6 +77,13 @@ impl Connection {
             "analyze_subsystems" => ("subsystems", false),
             "count_records" => ("count", true),
             "validate_query" => ("validate-query", true),
+            "query_package" => {
+                if self.bridge.is_some() {
+                    return Err("Пакетам нужен HTTP-сервис с query-package".into());
+                }
+                queries::prepare(a)?;
+                ("query-package", true)
+            }
             "execute_query" => {
                 // Ограничиваем пакет одним чтением. Окончательную проверку прав выполняет сама 1С.
                 let mut q = a["query"].as_str().unwrap().trim();
@@ -169,6 +176,9 @@ impl Connection {
         } else {
             self.client.get(u)
         };
+        if name == "query_package" {
+            r = r.timeout(Duration::from_secs(a["timeout"].as_u64().unwrap()))
+        }
         if !self.user.is_empty() {
             r = r.basic_auth(&self.user, Some(&self.password))
         }
@@ -180,10 +190,17 @@ impl Connection {
             }
         })?;
         trace.status(resp.status().as_u16());
+        if name == "query_package" && matches!(resp.status().as_u16(), 404 | 405 | 501) {
+            return Err("Сервис не поддерживает query-package. Обновите расширение".into());
+        }
         if !resp.status().is_success() {
             return Err(format!("1С вернула HTTP {}", resp.status().as_u16()));
         }
-        let limit = self.max_mib * 1024 * 1024;
+        let limit = if name == "query_package" {
+            1024 * 1024
+        } else {
+            self.max_mib * 1024 * 1024
+        };
         let too_large = || format!("Ответ 1С больше {} МиБ", self.max_mib);
         if resp.content_length().is_some_and(|n| n > limit as u64) {
             return Err(too_large());
@@ -208,6 +225,9 @@ impl Connection {
         trace.payload("http_response", &v);
         if !v.is_object() || !v["error"].is_null() {
             return Err("Сервис 1С отклонил запрос или вернул неверный формат".into());
+        }
+        if name == "query_package" {
+            return queries::response(v, a);
         }
         query::checked(v, dates)
     }

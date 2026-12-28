@@ -125,7 +125,9 @@ impl Dump {
         let index = self.snapshot(name == "reload_dump")?;
         if matches!(
             name,
-            "index_status"
+            "validate_query_offline"
+                | "method_calls"
+                | "index_status"
                 | "find_object"
                 | "read_module"
                 | "object_dossier"

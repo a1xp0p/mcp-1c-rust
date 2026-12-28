@@ -11,6 +11,21 @@ pub fn tools() -> Vec<Value> {
     let mut out = vec![];
     for (name, desc, options) in [
         (
+            "external_init",
+            "Новый проект epf или erf, для отчёта возможен schema_path к СКД",
+            "kind name output schema_path?",
+        ),
+        (
+            "external_read",
+            "Чтение XML или BSL проекта с SHA-256",
+            "directory path",
+        ),
+        (
+            "external_edit",
+            "Сохранить правку XML или BSL в отдельной копии проекта",
+            "directory path output expected_sha256 content",
+        ),
+        (
             "register_schema",
             "Создать новый JSON-манифест локальной XSD",
             "xsd_path manifest_path version source_url? expected_sha256?",
@@ -43,13 +58,13 @@ pub fn tools() -> Vec<Value> {
     }
     out
 }
-fn hash(data: &[u8]) -> String {
+pub(crate) fn hash(data: &[u8]) -> String {
     Sha256::digest(data)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
 }
-fn read(path: &Path) -> Result<Vec<u8>> {
+pub(crate) fn read(path: &Path) -> Result<Vec<u8>> {
     let mut bytes = vec![];
     fs::File::open(path)
         .map_err(|_| "Нет файла")?
@@ -61,7 +76,7 @@ fn read(path: &Path) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
-fn create(path: &Path, data: &[u8]) -> Result<()> {
+pub(crate) fn create(path: &Path, data: &[u8]) -> Result<()> {
     let mut file = fs::File::create_new(path).map_err(|_| "Нужен новый файл и доступная папка")?;
     file.write_all(data)
         .and_then(|_| file.sync_all())
@@ -76,7 +91,7 @@ impl Project {
         Ok(Self(root))
     }
     // Не принимаем абсолютные пути, NTFS-потоки, скрытые папки и ссылки.
-    fn path(&self, rel: &str) -> Result<PathBuf> {
+    pub(crate) fn path(&self, rel: &str) -> Result<PathBuf> {
         let mut path = self.0.clone();
         for s in rel.split('/') {
             if s.is_empty()
@@ -104,6 +119,9 @@ impl Project {
                 Err("Проверьте расширение".into())
             }
         };
+        if name.starts_with("external_") {
+            return external::call(self, name, a);
+        }
         match name {
             "register_schema" => {
                 let bytes = read(&dest("xsd_path", ".xsd")?)?;

@@ -906,3 +906,225 @@ fn mixed_index_keeps_local_scope() {
     assert_eq!(code["hooks"][0]["method"], "Проверка");
     assert_eq!(code["base_path"], "Documents/Заказ/Ext/ObjectModule.bsl");
 }
+
+// Сценарии 0.7–0.10 не требуют платформы и не используют рабочие конфигурации.
+#[test]
+fn graph_calls_and_hooks() {
+    let (f, server) = indexed_sample();
+    f.put(
+        "CommonModules/Service/Ext/Module.bsl",
+        "Procedure Compute()\n Compute(); // Ignored()\n Message(\"Other()\");\nEndProcedure",
+    );
+    f.put(
+        "Documents/Заказ/Ext/ObjectModule.bsl",
+        "Procedure Run()\n Service.Compute();\nEndProcedure",
+    );
+    f.put(
+        "Extensions/ДемоПлюс/CommonModules/Service/Ext/Module.bsl",
+        "&Перед(\"Compute\")\nПроцедура До()\nКонецПроцедуры",
+    );
+    let rt = Runtime::new().unwrap();
+    let v = rt
+        .block_on(server.call("method_calls", json!({"query":"Service.Compute"})))
+        .unwrap();
+    assert_eq!(v["total"], 1);
+    let row = &v["rows"][0];
+    assert_eq!(row["incoming"].as_array().unwrap().len(), 2);
+    assert_eq!(row["outgoing"].as_array().unwrap().len(), 2);
+    assert_eq!(row["hooks"][0]["method"], "до");
+    assert_eq!(row["outgoing"][0]["recursive"], true);
+}
+#[test]
+fn check_platform_calls() {
+    let rt = Runtime::new().unwrap();
+    let v=rt.block_on(Server::default().call("check_bsl",json!({"code":"Т = Новый ТаблицаЗначений(); Т.НеверныйМетод(); СтрНайти(1); // Нет()\n"}))).unwrap();
+    assert!(
+        v["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["kind"] == "arity")
+    );
+    assert_eq!(v["diagnostics"][0]["name"], "таблицазначений.неверныйметод");
+}
+#[test]
+fn offline_aliases_and_temp() {
+    let (f, server) = indexed_sample();
+    f.put("AccumulationRegisters/Ост.xml","<MetaDataObject><AccumulationRegister><Properties><Name>Ост</Name></Properties><ChildObjects><Resource><Properties><Name>Сумма</Name></Properties></Resource></ChildObjects></AccumulationRegister></MetaDataObject>");
+    let rt = Runtime::new().unwrap();
+    let validate = |q: &str| {
+        rt.block_on(server.call("validate_query_offline", json!({"query":q})))
+            .unwrap()
+    };
+    let v = validate(
+        "ВЫБРАТЬ Т.Код КАК Артикул ПОМЕСТИТЬ ВТ ИЗ Справочник.Товар КАК Т; ВЫБРАТЬ В.Артикул, В.Ошибка ИЗ ВТ КАК В",
+    );
+    assert_eq!(v["diagnostics"].as_array().unwrap().len(), 1);
+    assert_eq!(v["diagnostics"][0]["unknown_field"], "ошибка");
+    assert_eq!(
+        validate("ВЫБРАТЬ О.СуммаОстаток ИЗ РегистрНакопления.Ост.Остатки(&Д, ) КАК О")["diagnostics"],
+        json!([])
+    );
+    assert_eq!(
+        validate("ВЫБРАТЬ Дата ИЗ Справочник.Товар")["diagnostics"][0]["unknown_field"],
+        "дата"
+    );
+    assert!(
+        validate("SELECT T.Code FROM Catalog.Missing AS T")["diagnostics"][0]["unknown_table"]
+            .is_string()
+    );
+}
+#[test]
+fn package_http_and_legacy() {
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", socket.local_addr().unwrap());
+    let thread = std::thread::spawn(move || {
+        for status in ["200 OK", "404 Not Found"] {
+            let (mut stream, _) = socket.accept().unwrap();
+            let mut input = BufReader::new(&stream);
+            let mut line = String::new();
+            input.read_line(&mut line).unwrap();
+            assert!(line.starts_with("POST /query-package "));
+            let mut len = 0;
+            loop {
+                line.clear();
+                assert!(input.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(size) = line.to_lowercase().strip_prefix("content-length:") {
+                    len = size.trim().parse().unwrap()
+                }
+            }
+            let mut buf = vec![0; len];
+            input.read_exact(&mut buf).unwrap();
+            let body: Value = serde_json::from_slice(&buf).unwrap();
+            assert_eq!(body["tables"], json!([1, 2]));
+            assert_eq!(body["result_indices"], json!([1, 0]));
+            assert_eq!(body["parameters"]["D"]["type"], "date");
+            let data = r#"{"results":[{"index":1,"rows":[[5]]},{"index":0,"rows":[[4]]}]}"#;
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{data}",
+                data.len()
+            )
+            .unwrap();
+        }
+    });
+    let server = Server {
+        online: Some(Connection::new(&url, String::new(), String::new()).unwrap()),
+        ..Default::default()
+    };
+    let rt = Runtime::new().unwrap();
+    let call = |a| rt.block_on(server.call("query_package", a));
+    let data = json!({"query":"SELECT 4 AS X INTO Temp; SELECT X FROM Temp; SELECT 5","parameters":{"D":{"type":"date","value":"2024-02-29"}},"result_indices":[1,0]});
+    assert_eq!(call(data.clone()).unwrap()["results"][0]["rows"][0][0], 5);
+    assert!(call(data).unwrap_err().contains("query-package"));
+    thread.join().unwrap();
+    for a in [
+        json!({"query":"SELECT 1; DELETE T"}),
+        json!({"query":"SELECT 1","result_indices":[0,0]}),
+        json!({"query":"SELECT 1","parameters":{"A":{"type":"date","value":"2023-02-29"}}}),
+    ] {
+        assert!(!call(a).unwrap_err().contains("недоступен"))
+    }
+}
+#[test]
+fn memory_scopes_and_persistence() {
+    let f = Folder::new("memory");
+    let rt = Runtime::new().unwrap();
+    let call = |id: &str, write: bool, name: &str, a| {
+        rt.block_on(
+            Server {
+                memory: Some(mcp_1c_rust::memory::Store::open(&f.0, id, write).unwrap()),
+                ..Default::default()
+            }
+            .call(name, a),
+        )
+    };
+    let id = call(
+        "a",
+        true,
+        "memory_add",
+        json!({"scope":"notes","title":"Тест","text":"Описание","tags":["Метка"]}),
+    )
+    .unwrap()["id"]
+        .clone();
+    assert_eq!(
+        call("b", false, "memory_search", json!({"scope":"notes"})).unwrap()["total"],
+        0
+    );
+    assert_eq!(
+        call(
+            "a",
+            false,
+            "memory_search",
+            json!({"scope":"notes","query":"метка тест"})
+        )
+        .unwrap()["total"],
+        1
+    );
+    call(
+        "a",
+        true,
+        "memory_add",
+        json!({"scope":"templates","kind":"query","title":"Пример","text":"SELECT 1"}),
+    )
+    .unwrap();
+    assert_eq!(
+        call("b", false, "memory_search", json!({"scope":"templates"})).unwrap()["total"],
+        1
+    );
+    let args = json!({"scope":"notes","id":id});
+    assert!(call("a", false, "memory_remove", args.clone()).is_err());
+    assert!(call("b", true, "memory_remove", args.clone()).is_err());
+    call("a", true, "memory_remove", args).unwrap();
+    assert_eq!(
+        call("a", false, "memory_search", json!({"scope":"notes"})).unwrap()["total"],
+        0
+    );
+}
+#[cfg(feature = "project")]
+#[test]
+fn external_copy_on_edit() {
+    let f = Folder::new("external");
+    let rt = Runtime::new().unwrap();
+    f.put("schema.xml", "<DataCompositionSchema/>");
+    let server = Server {
+        project: Some(mcp_1c_rust::project::Project::open(&f.0).unwrap()),
+        ..Default::default()
+    };
+    let call = |name: &str, a| rt.block_on(server.call(name, a));
+    call(
+        "external_init",
+        json!({"kind":"epf","output":"first","name":"Demo"}),
+    )
+    .unwrap();
+    call(
+        "external_init",
+        json!({"kind":"erf","output":"second","name":"Report","schema_path":"schema.xml"}),
+    )
+    .unwrap();
+    let src = json!({"directory":"first","path":"Demo/Ext/ObjectModule.bsl"});
+    let hash = call("external_read", src.clone()).unwrap()["sha256"].clone();
+    let mut args = src.clone();
+    args["expected_sha256"] = json!("bad");
+    args["content"] = json!("// test");
+    args["output"] = json!("new");
+    assert!(call("external_edit", args.clone()).is_err());
+    args["expected_sha256"] = hash.clone();
+    call("external_edit", args.clone()).unwrap();
+    assert!(call("external_edit", args).is_err());
+    assert_eq!(call("external_read", src).unwrap()["sha256"], hash);
+    assert_eq!(
+        fs::read_to_string(f.0.join("new/Demo/Ext/ObjectModule.bsl")).unwrap(),
+        "// test"
+    );
+    assert!(
+        call(
+            "external_read",
+            json!({"directory":"second","path":"../schema.xml"})
+        )
+        .is_err()
+    );
+}

@@ -1,3 +1,5 @@
+#[cfg(all(windows, feature = "gui"))]
+mod gui;
 use mcp_1c_rust::diagnostics::{Filter, Journal};
 use mcp_1c_rust::{Connection, Dump, Server, rpc};
 use std::{
@@ -6,6 +8,17 @@ use std::{
     path::Path,
 };
 fn main() -> Result<(), String> {
+    // Только явный запуск редактора создаёт окно. Не перехватываем значения параметров stdio.
+    #[cfg(all(windows, feature = "gui"))]
+    if matches!(env::args().nth(1).as_deref(), Some("-gui" | "--gui")) {
+        if env::args_os().len() != 2 {
+            return Err("Запускайте -gui отдельно".into());
+        }
+        return gui::run();
+    }
+    #[cfg(all(windows, feature = "gui"))]
+    let mut credential = String::new();
+    let mut password_env = String::new();
     #[cfg(feature = "project")]
     let mut project = String::new();
     let (mut debug, mut bodies, mut verbose, mut quiet) = (false, false, false, false);
@@ -60,11 +73,16 @@ fn main() -> Result<(), String> {
             "--request-timeout" => &mut timeout,
             "--max-response-size" => &mut size,
             "--base" => &mut base,
+            "--password-env" => &mut password_env,
+            #[cfg(all(windows, feature = "gui"))]
+            "--credential" => &mut credential,
             "--user" => &mut user,
             "--dump" => &mut dump,
             "--help" => {
+                #[cfg(all(windows, feature = "gui"))]
+                println!("mcp-1c-rust.exe -gui   |   --credential UUID (Windows)");
                 println!(
-                    "mcp-1c-rust --stdio [--bases FILE] [--no-mcp-env] [--base URL --user USER | --epf-port 0] [--request-timeout SEC] [--max-response-size MiB] [--dump DIR] [--project-root DIR (feature project)] [--debug [--debug-json]] [--verbose] [--quiet] [--log-file PATH] [--export-log NEW.json [--log-base NAME] [--log-tool NAME] [--log-level DEBUG|INFO|ERROR] [--log-search TEXT]] (MCP_1C_PASSWORD)"
+                    "mcp-1c-rust --stdio [--bases FILE] [--no-mcp-env] [--base URL --user USER [--password-env NAME] | --epf-port 0] [--request-timeout SEC] [--max-response-size MiB] [--dump DIR] [--project-root DIR (feature project)] [--debug [--debug-json]] [--verbose] [--quiet] [--log-file PATH] [--export-log NEW.json [--log-base NAME] [--log-tool NAME] [--log-level DEBUG|INFO|ERROR] [--log-search TEXT]] (MCP_1C_PASSWORD)"
                 );
                 return Ok(());
             }
@@ -112,7 +130,15 @@ fn main() -> Result<(), String> {
             std::fs::read_to_string(bases).map_err(|_| "Не удалось прочитать список баз")?;
         let rows = serde_json::from_str(config.trim_start_matches('\u{feff}'))
             .map_err(|_| "Ошибка JSON подключений")?;
-        server = Server::from_bases(&rows, |key| if clean { None } else { env::var(key).ok() })?;
+        let lookup = |key: &str| if clean { None } else { env::var(key).ok() };
+        #[cfg(all(windows, feature = "gui"))]
+        {
+            server = gui::open_bases(rows, lookup)?;
+        }
+        #[cfg(not(all(windows, feature = "gui")))]
+        {
+            server = Server::from_bases(&rows, lookup)?;
+        }
     }
     if !epf.is_empty() {
         if !base.is_empty() {
@@ -127,10 +153,29 @@ fn main() -> Result<(), String> {
         server.online = Some(Connection::local(bridge)?)
     }
     if !base.is_empty() {
+        let pass = if password_env.is_empty() {
+            setting("MCP_1C_PASSWORD")
+        } else {
+            if clean
+                || !password_env.starts_with("MCP_1C_PASSWORD_")
+                || !password_env
+                    .chars()
+                    .all(|c| c == '_' || c.is_ascii_alphanumeric())
+            {
+                return Err("Проверьте переменную пароля MCP_1C_PASSWORD_…".into());
+            }
+            env::var(&password_env).map_err(|_| "Нет пароля в окружении")?
+        };
+        #[cfg(all(windows, feature = "gui"))]
+        let pass = if credential.is_empty() {
+            pass
+        } else {
+            gui::read_password(&base, &user, &credential)?
+        };
         server.online = Some(Connection::with_limits(
             &base,
             user,
-            setting("MCP_1C_PASSWORD"),
+            pass,
             if timeout.is_empty() {
                 30
             } else {

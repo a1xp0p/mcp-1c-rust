@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<style>/*STYLE*/</style></head>
+<body>
+<aside>
+ <div class="brand"><svg width="35" height="35" viewBox="0 0 36 36" fill="none" stroke="#fcba83" stroke-width="2.4"><path d="M18 2 32 10V26L18 34 4 26V10Z M4 10 18 18 32 10 M18 18V34 M11 6 25 14V22"/><circle cx="25" cy="22" r="2" fill="#fcba83"/></svg><div>mcp-1c-rust<small id="version"></small></div></div>
+ <nav id="nav">
+  <button data-tab="sources" class="selected"><i data-icon="db"></i>Подключения</button>
+  <button data-tab="launch"><i data-icon="tune"></i>Параметры запуска</button>
+  <button data-tab="debug"><i data-icon="pulse"></i>Диагностика<span id="led" hidden></span></button>
+  <button data-tab="output"><i data-icon="file"></i>Конфигурация</button>
+ </nav>
+ <div class="split"></div><div class="caption">Базы и выгрузки <span id="amount"></span></div>
+ <div id="baseList"></div>
+ <button class="add" id="add"><i data-icon="plus"></i>Добавить базу</button>
+ <div class="spacer"></div><button id="import"><i data-icon="import"></i>Импорт bases.json</button>
+ <button id="saveBases"><i data-icon="export"></i>Сохранить bases.json</button>
+</aside>
+<main>
+<header><div><h1 id="title">Подключения</h1><p id="subtitle"></p></div><button class="border" id="toOutput"><i data-icon="file"></i>mcp.json</button></header>
+<div id="scroll">
+<section id="sources">
+ <div class="card empty" id="empty">
+ <i data-icon="db"></i><h2>Первое подключение</h2>
+ <p>Подключите сервис 1С, папку XML или оба источника сразу.<br>Для справки BSL и шаблонов форм база не нужна.</p>
+ <div class="row"><button id="first" class="primary">Добавить базу</button><button id="reference">Только справка</button></div>
+ </div>
+ <div id="details" hidden>
+ <div class="card">
+  <div class="row head"><h2>Источник 1С</h2><button id="duplicate">Создать копию</button><button id="remove" class="danger">Удалить</button></div>
+  <div class="grid"><label>Название<input id="bname" placeholder="Например, Торговля" maxlength="96"></label>
+  <label>Подключение<select id="kind"><option value="http">HTTP-сервис</option><option value="xml">Выгрузка XML</option><option value="both">HTTP + XML</option></select></label></div>
+  <div id="http">
+   <label>Адрес сервиса<input id="url" type="url" placeholder="https://server.example.org/base/hs/mcp-1c" autocomplete="off"></label>
+   <div id="plain" class="warning" hidden>По HTTP логин, пароль и данные передаются без шифрования.</div>
+   <div class="grid"><label>Пользователь<input id="user" autocomplete="off" placeholder="Необязательно"></label>
+   <label>Пароль<select id="auth"><option value="none">Не задан</option><option value="vault">Хранилище Windows</option><option value="env">Переменная окружения</option></select></label></div>
+   <div id="vault" hidden><label>Пароль для этого адреса и логина</label><div class="row"><input type="password" id="password" autocomplete="new-password"><button id="setPassword" class="border">Записать в Windows</button><button id="forget" class="danger">Забыть</button></div>
+   <p>Запись и удаление пароля выполняются сразу. В файле остаётся только идентификатор.</p></div>
+   <label id="envField" hidden>Имя переменной с паролем<input id="env" placeholder="MCP_1C_PASSWORD_DEMO" autocomplete="off"><small>Чтение настроек MCP_1C_* из окружения будет разрешено. Проверьте переменные в клиенте.</small></label>
+   <div class="grid"><label>Таймаут, с<input type="number" min="1" max="3600" id="timeout"></label><label>Ответ до, МиБ<input type="number" min="1" max="512" id="max"></label></div>
+  </div>
+  <div id="xml"><label>Каталог выгрузки с Configuration.xml</label><div class="row"><input id="dump" placeholder="C:\1C\XML"><button data-pick="dump" class="border">Обзор…</button></div></div>
+  <div class="row check"><button class="border" id="test"><i data-icon="pulse"></i>Проверить</button><span id="testStatus" role="status"></span></div>
+ </div>
+ <div class="row"><p id="scope" class="hint"></p><button class="border" id="selectOnly">Только эта база</button><button class="border" id="selectAll">Включить все базы</button></div>
+ </div>
+</section>
+<section id="launch" hidden>
+ <div class="card"><h2>Режим работы</h2>
+ <label>Что будет доступно клиенту<select id="mode"><option value="reference">Справка BSL и формы без базы</option><option value="single">Одна выбранная база</option><option value="multi">Все базы по имени</option><option value="epf">Открытая база · EPF</option></select></label>
+ <label id="singleBox">Выбранная база<select id="single"></select></label>
+ <p id="modeInfo"></p>
+ <div id="epf"><label>Порт EPF · 0 для автоматического выбора<input type="number" id="port" min="0" max="65535"></label>
+ <label>Дополнительная выгрузка XML</label><div class="row"><input id="epf_dump"><button class="border" data-pick="epf_dump">Обзор…</button></div>
+ <div class="warning">Для кода сопряжения EPF нужен терминал stderr. В клиентах с перенаправлением stderr режим недоступен.</div></div>
+ <label class="tick"><input id="clean" type="checkbox">Игнорировать переменные MCP_1C_* (--no-mcp-env)</label>
+ <p id="envHint"></p></div>
+ <div class="card"><h2>Запись файлов проекта</h2>
+ <p id="projectInfo">Оставьте поле пустым для работы без записи. Указывайте только доверенную копию проекта. В режиме нескольких баз запись недоступна.</p>
+ <div class="row"><input id="project" placeholder="Каталог проекта · необязательно"><button data-pick="project" class="border">Обзор…</button></div></div>
+ <div class="card"><h2>Локальные настройки</h2><p id="location" class="mono"></p></div>
+</section>
+<section id="debug" hidden>
+ <div class="card"><h2>Отладка сервера</h2>
+ <label class="tick"><input type="checkbox" id="debugOn">Записывать журнал (--debug)</label>
+ <label class="tick"><input type="checkbox" id="bodies">Включать запросы и ответы в JSON (--debug-json)</label>
+ <div id="privacy" class="warning" hidden>Ответы могут содержать персональные данные и код 1С. Проверьте их перед передачей.</div>
+ <label>Файл журнала</label><div class="row"><input id="log"><button class="border" data-pick="log">Обзор…</button></div>
+ <p>Хранятся до четырёх файлов по 2 МиБ. Для разных процессов выбирайте отдельные пути.</p>
+ <label>Диагностика в stderr<select id="console"><option value="normal">Обычный режим</option><option value="verbose">Подробный вывод (--verbose)</option><option value="quiet">Без диагностических сообщений (--quiet)</option></select></label></div>
+ <div class="card"><div class="row head"><h2>Просмотр журнала</h2><button id="refresh" class="border">Обновить</button></div>
+ <div class="grid"><select id="logBase" aria-label="База"><option value="">Все базы</option></select><select id="logTool" aria-label="Инструмент"><option value="">Все инструменты</option></select>
+ <select id="level" aria-label="Уровень"><option value="">Все уровни</option><option>DEBUG</option><option>INFO</option><option>ERROR</option></select><input id="find" placeholder="Поиск по событиям"></div>
+ <div id="events"></div><div class="row"><p id="count"></p><div class="spacer"></div><button id="prev">Новее</button><button id="next">Старше</button><button id="report" class="border">Экспорт JSON</button></div></div>
+</section>
+<section id="output" hidden>
+ <div class="card"><div class="grid"><label>Клиент / формат<select id="format"><option value="standard">mcpServers · стандартный</option><option value="vscode">VS Code · servers</option><option value="opencode">OpenCode · mcp</option></select></label>
+ <label>Имя сервера<input id="name" maxlength="80"></label></div>
+ <div class="row head outhead"><h2 id="filename">mcp.json</h2><button id="copy" class="border">Копировать JSON</button></div>
+ <pre id="preview"></pre><p id="outputHint"></p>
+ <button id="export" class="primary"><i data-icon="export"></i>Сохранить конфигурацию…</button>
+ <p>Можно выбрать существующий JSON. Остальные серверы сохранятся. После изменения параметров обновите конфигурацию клиента и перезапустите сервер.</p></div>
+</section>
+</div>
+<footer><span id="message" role="status"></span><button id="undo">Отменить правки</button><button id="save" class="primary">Сохранить настройки</button></footer>
+</main><script>/*SCRIPT*/</script></body></html>

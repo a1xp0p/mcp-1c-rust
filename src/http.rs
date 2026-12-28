@@ -14,16 +14,15 @@ impl Connection {
     // Секреты не попадают в URL, перенаправления, журнал или текст ошибки.
     pub fn endpoint(base: &str) -> Result<Url> {
         let u = Url::parse(base).map_err(|_| "Проверьте адрес сервиса")?;
-        if !(u.scheme() == "https"
-            || u.scheme() == "http"
-                && matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
+        // Протокол выбирает пользователь. Автоматического перехода с HTTPS на HTTP нет.
+        if !matches!(u.scheme(), "https" | "http")
             || !u.username().is_empty()
             || u.password().is_some()
             || u.query().is_some()
             || u.fragment().is_some()
         {
             return Err(
-                "Укажите HTTPS без реквизитов и параметров. HTTP разрешён только локально".into(),
+                "Укажите адрес HTTP или HTTPS без логина, пароля, параметров и фрагмента".into(),
             );
         }
         Ok(u)

@@ -140,9 +140,25 @@ fn http_contract() {
     peer.join().unwrap()
 }
 #[test]
+fn remote_http_and_https() {
+    // Только формируем подключения к учебным адресам, без сетевых запросов.
+    for url in [
+        "http://server-1c:8080/demo/hs/mcp-1c",
+        "http://192.0.2.1/demo",
+        "http://[2001:db8::1]/demo",
+        "https://example.org/demo",
+    ] {
+        assert_eq!(Connection::endpoint(url).unwrap().as_str(), url);
+        assert!(Connection::new(url, String::new(), String::new()).is_ok());
+    }
+}
+#[test]
 fn reject_unsafe_input() {
     for s in [
-        "http://example.org",
+        "ftp://example.org",
+        "http://user:pass@example.org",
+        "http://example.org/?key=x",
+        "http://example.org/#part",
         "https://user:pass@example.org",
         "https://example.org/?key=x",
         "file:///tmp",

@@ -1,6 +1,7 @@
 //! Общее ядро для stdio и встраивания. Никаких зависимостей от PIM или Tauri.
 mod bases;
 mod details;
+pub mod diagnostics;
 mod dump;
 pub mod epf;
 mod extensions;
@@ -23,6 +24,8 @@ pub type Result<T> = std::result::Result<T, String>;
 
 #[derive(Default)]
 pub struct Server {
+    pub journal: diagnostics::Journal,
+    pub label: String,
     pub bases: std::collections::BTreeMap<String, Server>,
     pub online: Option<Connection>,
     pub dump: Option<Dump>,
@@ -187,7 +190,48 @@ impl Server {
         }
         list
     }
-    pub async fn call(&self, name: &str, mut args: Value) -> Result<Value> {
+    pub async fn call(&self, name: &str, args: Value) -> Result<Value> {
+        self.call_limited(name, args, None).await
+    }
+    // Единая точка учёта для stdio и PIM, включая ошибки до отправки HTTP.
+    pub async fn call_limited(
+        &self,
+        name: &str,
+        args: Value,
+        limit: Option<usize>,
+    ) -> Result<Value> {
+        let (base, source) = if self.bases.is_empty() {
+            (self.label.as_str(), Some(self))
+        } else {
+            let key = args["base"].as_str().unwrap_or("");
+            (
+                if self.bases.contains_key(key) {
+                    key
+                } else {
+                    "?"
+                },
+                self.bases.get(key),
+            )
+        };
+        let pass = source
+            .and_then(|s| s.online.as_ref())
+            .map_or("", |c| c.password.as_str());
+        let mut trace = diagnostics::Trace::begin(&self.journal, base, name, &args, pass);
+        let result = self.execute(name, args, &mut trace).await.and_then(|v| {
+            if limit.is_some_and(|n| v.to_string().len() > n) {
+                return Err("Ответ 1С превышает лимит клиента. Уточните отбор".into());
+            }
+            Ok(v)
+        });
+        trace.finish(&result);
+        result
+    }
+    async fn execute(
+        &self,
+        name: &str,
+        mut args: Value,
+        trace: &mut diagnostics::Trace<'_>,
+    ) -> Result<Value> {
         if !self.bases.is_empty() {
             let base = args
                 .as_object_mut()
@@ -197,7 +241,7 @@ impl Server {
                 .as_str()
                 .and_then(|key| self.bases.get(key))
                 .ok_or("Неизвестная база")?;
-            return Box::pin(selected.call(name, args)).await;
+            return Box::pin(selected.execute(name, args, trace)).await;
         }
         let tool = self
             .tools()
@@ -234,10 +278,12 @@ impl Server {
         }
         metadata::normalize(&mut args);
         if matches!(name, "form_patterns" | "bsl_syntax_help") {
+            trace.source("BSL");
             return reference::lookup(name, &args);
         }
         #[cfg(feature = "project")]
         if matches!(name, "help_add" | "register_schema" | "image_grid") {
+            trace.source("project");
             return self
                 .project
                 .as_ref()
@@ -245,7 +291,7 @@ impl Server {
                 .call(name, &args);
         }
         if name == "environment_passport" {
-            let config = Box::pin(self.call("get_configuration_info", json!({}))).await?;
+            let config = Box::pin(self.execute("get_configuration_info", json!({}), trace)).await?;
             return Ok(
                 json!({"configuration":config,"http":self.online.is_some(),"dump":self.dump.is_some()}),
             );
@@ -262,8 +308,9 @@ impl Server {
         let value = if let Some(c) = &self.online
             && !local
         {
-            c.call(name, &mut args).await?
+            c.call(name, &mut args, trace).await?
         } else {
+            trace.source("XML");
             self.dump
                 .as_ref()
                 .ok_or("Нет выгрузки")?

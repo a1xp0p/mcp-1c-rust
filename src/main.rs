@@ -1,3 +1,4 @@
+use mcp_1c_rust::diagnostics::{Filter, Journal};
 use mcp_1c_rust::{Connection, Dump, Server, rpc};
 use std::{
     env,
@@ -7,6 +8,10 @@ use std::{
 fn main() -> Result<(), String> {
     #[cfg(feature = "project")]
     let mut project = String::new();
+    let (mut debug, mut bodies, mut verbose, mut quiet) = (false, false, false, false);
+    let mut log_file = String::new();
+    let mut export = String::new();
+    let mut filter = Filter::default();
     let mut bases = String::new();
     let mut epf = String::new();
     let mut args = env::args().skip(1);
@@ -26,6 +31,28 @@ fn main() -> Result<(), String> {
     while let Some(k) = args.next() {
         let slot = match k.as_str() {
             "--stdio" | "--no-mcp-env" => continue,
+            "--debug" => {
+                debug = true;
+                continue;
+            }
+            "--debug-json" => {
+                bodies = true;
+                continue;
+            }
+            "--verbose" => {
+                verbose = true;
+                continue;
+            }
+            "--quiet" => {
+                quiet = true;
+                continue;
+            }
+            "--log-file" => &mut log_file,
+            "--export-log" => &mut export,
+            "--log-base" => &mut filter.base,
+            "--log-tool" => &mut filter.tool,
+            "--log-level" => &mut filter.level,
+            "--log-search" => &mut filter.search,
             "--bases" => &mut bases,
             "--epf-port" => &mut epf,
             #[cfg(feature = "project")]
@@ -37,7 +64,7 @@ fn main() -> Result<(), String> {
             "--dump" => &mut dump,
             "--help" => {
                 println!(
-                    "mcp-1c-rust --stdio [--bases FILE] [--no-mcp-env] [--base URL --user USER | --epf-port 0] [--request-timeout SEC] [--max-response-size MiB] [--dump DIR] [--project-root DIR (feature project)]  (MCP_1C_PASSWORD)"
+                    "mcp-1c-rust --stdio [--bases FILE] [--no-mcp-env] [--base URL --user USER | --epf-port 0] [--request-timeout SEC] [--max-response-size MiB] [--dump DIR] [--project-root DIR (feature project)] [--debug [--debug-json]] [--verbose] [--quiet] [--log-file PATH] [--export-log NEW.json [--log-base NAME] [--log-tool NAME] [--log-level DEBUG|INFO|ERROR] [--log-search TEXT]] (MCP_1C_PASSWORD)"
                 );
                 return Ok(());
             }
@@ -45,6 +72,33 @@ fn main() -> Result<(), String> {
         };
         *slot = args.next().ok_or("Пропущено значение")?;
     }
+    // При выключенной диагностике не создаём каталог и файл.
+    let path = if log_file.is_empty() {
+        env::var_os("LOCALAPPDATA")
+            .or_else(|| env::var_os("XDG_CACHE_HOME"))
+            .map(std::path::PathBuf::from)
+            .or_else(|| env::var_os("HOME").map(|h| Path::new(&h).join(".cache")))
+            .unwrap_or_default()
+            .join("mcp-1c-rust")
+            .join("server.log")
+    } else {
+        log_file.into()
+    };
+    let journal = Journal::new(path);
+    if !export.is_empty() {
+        journal.export(&filter, Path::new(&export))?;
+        return Ok(());
+    }
+    if bodies && !debug {
+        return Err("Для --debug-json требуется --debug".into());
+    }
+    if [&filter.base, &filter.tool, &filter.level, &filter.search]
+        .iter()
+        .any(|s| !s.is_empty())
+    {
+        return Err("Для фильтра укажите --export-log".into());
+    }
+    journal.configure(debug, bodies, verbose, quiet)?;
     let mut server = Server::default();
     if !bases.is_empty() {
         if !base.is_empty() || !dump.is_empty() || !epf.is_empty() {
@@ -96,6 +150,8 @@ fn main() -> Result<(), String> {
     if !project.is_empty() {
         server.project = Some(mcp_1c_rust::project::Project::open(Path::new(&project))?)
     }
+    server.journal = journal;
+    server.label = "default".into();
     let rt = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     let mut input = io::stdin().lock();
     let mut out = io::stdout().lock();
@@ -113,11 +169,33 @@ fn main() -> Result<(), String> {
         if size > 2_097_152 {
             return Err("Запрос больше 2 МиБ".into());
         }
-        let response = match serde_json::from_slice(&line) {
-            Ok(msg) => rt.block_on(rpc::handle(&server, msg)),
-            Err(_) => Some(
-                serde_json::json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}),
-            ),
+        let response = match serde_json::from_slice::<serde_json::Value>(&line) {
+            Ok(msg) => {
+                let method = match msg.get("method").and_then(serde_json::Value::as_str) {
+                    Some("tools/call") => None,
+                    Some("initialize") => Some("initialize"),
+                    Some("tools/list") => Some("tools/list"),
+                    Some("ping") => Some("ping"),
+                    Some("prompts/list") => Some("prompts/list"),
+                    Some("prompts/get") => Some("prompts/get"),
+                    _ => Some("rpc"),
+                };
+                let response = rt.block_on(rpc::handle(&server, msg));
+                if let Some(method) = method
+                    && let Some(reply) = &response
+                {
+                    server
+                        .journal
+                        .protocol(method, reply.get("error").is_none())
+                }
+                response
+            }
+            Err(_) => {
+                server.journal.protocol("parse", false);
+                Some(
+                    serde_json::json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}),
+                )
+            }
         };
         if let Some(v) = response {
             writeln!(out, "{v}")

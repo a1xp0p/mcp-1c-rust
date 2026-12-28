@@ -8,7 +8,7 @@ pub struct Connection {
     client: Client,
     max_mib: usize,
     user: String,
-    password: String,
+    pub(super) password: String,
 }
 impl Connection {
     // Секреты не попадают в URL, перенаправления, журнал или текст ошибки.
@@ -61,7 +61,13 @@ impl Connection {
         c.bridge = Some(bridge);
         Ok(c)
     }
-    pub(crate) async fn call(&self, name: &str, a: &mut Value) -> Result<Value> {
+    pub(crate) async fn call(
+        &self,
+        name: &str,
+        a: &mut Value,
+        trace: &mut diagnostics::Trace<'_>,
+    ) -> Result<Value> {
+        trace.source(if self.bridge.is_some() { "EPF" } else { "HTTP" });
         let (route, post) = match name {
             "get_configuration_info" => ("configuration", false),
             "get_metadata_tree" => ("metadata", false),
@@ -145,6 +151,16 @@ impl Connection {
                 }
             }
         }
+        // Сохраняем только маршрут сервиса, без адреса подключения и заголовков.
+        trace.route(
+            post,
+            u.path()
+                .strip_prefix(self.url.path().trim_end_matches('/'))
+                .unwrap_or(route),
+        );
+        if post {
+            trace.payload("http_request", a)
+        }
         if let Some(b) = &self.bridge {
             return query::checked(b.exchange(route, u.path(), post, a).await?, dates);
         }
@@ -163,6 +179,7 @@ impl Connection {
                 "Сервис 1С недоступен. Проверьте адрес и сертификат"
             }
         })?;
+        trace.status(resp.status().as_u16());
         if !resp.status().is_success() {
             return Err(format!("1С вернула HTTP {}", resp.status().as_u16()));
         }
@@ -184,9 +201,11 @@ impl Connection {
             }
             bytes.extend_from_slice(&b)
         }
+        trace.size(bytes.len());
         let v: Value =
             serde_json::from_slice(bytes.strip_prefix(&[239, 187, 191]).unwrap_or(&bytes))
                 .map_err(|_| "Ожидался JSON от 1С")?;
+        trace.payload("http_response", &v);
         if !v.is_object() || !v["error"].is_null() {
             return Err("Сервис 1С отклонил запрос или вернул неверный формат".into());
         }

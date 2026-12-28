@@ -73,6 +73,9 @@ fn stdio_protocol() {
 }
 #[test]
 fn http_contract() {
+    let dir = Folder::new("log");
+    let journal = mcp_1c_rust::diagnostics::Journal::new(dir.0.join("server.log"));
+    journal.configure(true, true, false, false).unwrap();
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/hs/mcp-1c/", socket.local_addr().unwrap());
     let peer = std::thread::spawn(move || {
@@ -117,6 +120,8 @@ fn http_contract() {
     });
     let rt = Runtime::new().unwrap();
     let server = Server {
+        journal: journal.clone(),
+        label: "Example".into(),
         online: Some(Connection::new(&url, "demo".into(), "demo".into()).unwrap()),
         ..Default::default()
     };
@@ -136,6 +141,25 @@ fn http_contract() {
             .await
             .unwrap();
         assert_eq!(result["rows"][0][0].to_string(), "12345678901234567890.123");
+        let page = journal
+            .page(
+                &mcp_1c_rust::diagnostics::Filter {
+                    level: "INFO".into(),
+                    tool: "execute_query".into(),
+                    base: "Example".into(),
+                    ..Default::default()
+                },
+                0,
+            )
+            .unwrap();
+        assert_eq!(page["total"], 1);
+        let row = &page["rows"][0];
+        assert_eq!(row["status"], 200);
+        assert_eq!(row["method"], "POST");
+        assert_eq!(row["route"], "/query");
+        assert_eq!(row["http_request"]["limit"], 100);
+        assert_eq!(row["http_response"], result);
+        assert!(!page.to_string().contains("Authorization"));
     });
     peer.join().unwrap()
 }
@@ -629,4 +653,121 @@ fn reference_is_complete() {
             assert!(!row[k].as_str().unwrap().trim().is_empty(), "{row}")
         }
     }
+}
+
+#[test]
+fn journal_opt_in_and_rotation() {
+    use mcp_1c_rust::diagnostics::{Filter, Journal};
+    let dir = Folder::new("rotation");
+    let path = dir.0.join("server.log");
+    let journal = Journal::new(path.clone());
+    let server = Server {
+        journal: journal.clone(),
+        label: "Example".into(),
+        ..Default::default()
+    };
+    let rt = Runtime::new().unwrap();
+    let run = |args| rt.block_on(server.call("invalid", args)).unwrap_err();
+    run(json!({"query":"private-value"}));
+    assert!(!path.exists());
+    journal.configure(true, false, false, false).unwrap();
+    run(json!({"query":"private-value"}));
+    let filter = Filter::default();
+    let page = journal.page(&filter, 0).unwrap();
+    assert_eq!(page["total"], 2);
+    assert!(!page.to_string().contains("private-value"));
+    assert!(page["rows"][0].get("request").is_none());
+    journal.configure(true, true, false, false).unwrap();
+    run(
+        json!({"query":"normal","other":{"Authorization":"private-value","access_token":"private-value","Пароль":"private-value","api-key":"private-value"},"arr":["Bearer private-value","password=private-value","https://reader:private-value@host/"],"columns":["key"],"rows":[["private-value"]]}),
+    );
+    let page = journal.page(&filter, 0).unwrap();
+    assert!(!page.to_string().contains("private-value"));
+    assert_eq!(page["rows"][0]["request"]["query"], "normal");
+    assert_eq!(page["rows"][0]["id"], page["rows"][1]["id"]);
+    run(json!({"body":"a".repeat(68000)}));
+    assert!(journal.page(&filter, 0).unwrap()["rows"][0]["request"]["omitted"].is_string());
+    for i in 0..150 {
+        run(json!({"body":"a".repeat(63000),"number":i}));
+    }
+    for i in 1..=3 {
+        assert!(
+            dir.0
+                .join(format!("server.log.{i}"))
+                .metadata()
+                .unwrap()
+                .len()
+                <= 2097152
+        );
+    }
+    assert!(!dir.0.join("server.log.4").exists());
+    let f = Filter {
+        level: "ERROR".into(),
+        search: "INVALID".into(),
+        ..Filter::default()
+    };
+    let page = journal.page(&f, 25).unwrap();
+    assert_eq!(page["rows"].as_array().unwrap().len(), 25);
+    let file = dir.0.join("export.json");
+    let count = journal.export(&f, &file).unwrap();
+    assert_eq!(page["total"], count);
+    assert!(count < 150);
+    assert!(journal.export(&f, &file).is_err());
+    let data: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    assert_eq!(data[0]["request"]["number"], 149);
+    assert!(
+        data.as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["level"] == "ERROR")
+    );
+    journal.configure(false, false, false, false).unwrap();
+    journal.clear().unwrap();
+    run(json!({}));
+    assert_eq!(journal.page(&filter, 0).unwrap()["total"], 0);
+    dir.put("server.log", "other");
+    assert!(journal.configure(true, false, false, false).is_err());
+    assert!(journal.clear().is_err());
+    assert_eq!(fs::read_to_string(path).unwrap(), "other");
+}
+
+#[test]
+fn cli_diagnostics_keep_stdout_clean() {
+    let dir = Folder::new("stdio-diag");
+    let file = dir.0.join("server.log");
+    for flags in [
+        vec![],
+        vec!["--verbose"],
+        vec!["--debug", "--debug-json", "--verbose", "--quiet"],
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mcp-1c-rust"))
+            .args(["--stdio", "--no-mcp-env", "--log-file"])
+            .arg(&file)
+            .args(&flags)
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(),"{}",json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bsl_syntax_help","arguments":{"query":"strlen"}}})).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let res: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(res["result"]["isError"], false);
+        assert_eq!(!out.stderr.is_empty(), flags.len() == 1);
+        assert_eq!(file.exists(), flags.contains(&"--debug"));
+    }
+    let output = dir.0.join("export.json");
+    let status = Command::new(env!("CARGO_BIN_EXE_mcp-1c-rust"))
+        .arg("--log-file")
+        .arg(file)
+        .arg("--export-log")
+        .arg(&output)
+        .args(["--log-tool", "bsl_syntax_help", "--log-level", "INFO"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let exported: Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+    assert_eq!(exported.as_array().unwrap().len(), 1);
+    assert_eq!(exported[0]["response"][0]["NameEn"], "StrLen");
 }

@@ -23,5 +23,10 @@ async function smoke(){
  assert(JSON.parse($('preview').textContent).mcp.onec.command[0]===meta.exe,'opencode');
  input('format','standard');await preview();
  assert(JSON.parse($('preview').textContent).mcpServers.onec.args.includes('--verbose'),'standard');
+ let imported;
+ await pickOneC(()=>({entries:[{name:'Демо',kind:'web',target:'https://example.org',url:'https://example.org/hs/mcp-1c'}],platforms:['demo']}),()=>{throw Error('install')},v=>{imported=v});
+ const picker=$('oneCPicker');picker.querySelector('article input').click();
+ assert(picker.querySelector('[data-install]').disabled,'web guard');
+ await picker.querySelector('.primary').onclick();assert(imported[0].name==='Демо','import');
  send({action:'complete'})
 }

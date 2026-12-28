@@ -1,7 +1,7 @@
 //! Настройки редактора храним отдельно от данных PIM. В конфигурации допустима
 //! только ссылка на пароль, его значение не возвращаем даже в предпросмотр.
 use super::*;
-use mcp_1c_rust::{Connection, Dump, Server};
+use crate::{Connection, Dump, Server};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -218,6 +218,9 @@ pub(super) struct Plan {
 impl Settings {
     pub fn plan(&self, dir: &Path, exe: &Path) -> Result<Plan> {
         let mut args = vec!["--stdio".to_string()];
+        if std::env::args_os().nth(1).is_some_and(|a| a == "--mcp-1c") {
+            args.insert(0, "--mcp-1c".to_owned());
+        }
         let mut snapshot = None;
         let mut names = BTreeSet::new();
         if self.name.is_empty()

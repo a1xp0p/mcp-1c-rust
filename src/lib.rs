@@ -1,12 +1,18 @@
 //! Общее ядро для stdio и встраивания. Никаких зависимостей от PIM или Tauri.
 mod bases;
+pub mod cli;
 mod details;
 pub mod diagnostics;
 mod dump;
 pub mod epf;
 mod extensions;
 mod forms;
+#[cfg(all(windows, feature = "gui"))]
+mod gui;
+mod help;
 mod http;
+#[cfg(all(windows, feature = "gui"))]
+pub mod launcher;
 mod metadata;
 #[cfg(feature = "project")]
 pub mod project;

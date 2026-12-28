@@ -175,6 +175,13 @@ function restore(){
  edit();go(tab);changed(false);message('Настройки на этом компьютере')
 }
 async function init(){
+ $('installed').onclick=()=>canLeave()&&pickOneC(()=>call('installed'),data=>call('install',data),rows=>{
+  const names=[...cfg.bases,...rows].map(b=>b.name.trim().toLowerCase());
+  if(new Set(names).size!==names.length)throw Error('Укажите уникальные названия баз');
+  index=cfg.bases.length;
+  cfg.bases.push(...rows.map(r=>({...blank(),name:r.name,base:r.url,dump:r.dump})));
+  cfg.active=index;cfg.mode=cfg.bases.length>1?'multi':'single';edit();go('sources');changed()
+ });
  meta=await call('load');
  $('location').textContent=meta.file;$('log').placeholder=meta.log;$('version').textContent='v'+meta.version+' · Win64';
  restore();

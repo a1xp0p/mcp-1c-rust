@@ -1,11 +1,11 @@
 //! Локальное окно настройки. Запускается только явно, не открывает сетевых портов.
 mod config;
-use config::{Base, Settings};
-pub(crate) use config::{open_bases, read_password};
-use mcp_1c_rust::{
+use crate::{
     Result,
     diagnostics::{Filter, Journal},
 };
+use config::{Base, Settings};
+pub(crate) use config::{open_bases, read_password};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -137,6 +137,7 @@ impl Editor {
         let action = m["action"].as_str().unwrap_or("");
         let text = |k: &str| m[k].as_str().unwrap_or("");
         match action {
+            "installed" => Ok(crate::launcher::list()),
             "load" => {
                 let p = self.dir.join("editor.json");
                 let settings = if p.try_exists().map_err(|_| "Нет доступа к настройкам")?
@@ -315,7 +316,14 @@ fn show(dir: PathBuf, test: bool) -> Result<()> {
     let mut context = wry::WebContext::new(Some(dir.join("WebView")));
     let html = include_str!("index.html")
         .replace("/*STYLE*/", include_str!("style.css"))
-        .replace("/*SCRIPT*/", include_str!("editor.js"));
+        .replace(
+            "/*SCRIPT*/",
+            &format!(
+                "{}\n{}",
+                include_str!("picker.js"),
+                include_str!("editor.js")
+            ),
+        );
     #[cfg(test)]
     let html = html.replace("/*WINDOW_TEST*/", include_str!("smoke.js"));
     let web = wry::WebViewBuilder::new_with_web_context(&mut context)
@@ -369,6 +377,12 @@ fn show(dir: PathBuf, test: bool) -> Result<()> {
                             outcome = Err(e.into())
                         }
                         *flow = ControlFlow::Exit
+                    }
+                    Some("install") => {
+                        let p = proxy.clone();
+                        std::thread::spawn(move || {
+                            let _ = p.send_event(Message::Reply(id, crate::launcher::install(&m)));
+                        });
                     }
                     Some("check") => {
                         // Медленная 1С не должна блокировать перерисовку и закрытие окна.

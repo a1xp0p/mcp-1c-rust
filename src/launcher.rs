@@ -210,10 +210,10 @@ fn payload() -> Result<Vec<u8>> {
     let bytes = fs::read(
         std::env::current_exe()
             .map_err(|_| "Нет пути программы")?
-            .with_file_name("mcp-1c-extension.cfe"),
+            .with_file_name("MCP_HTTPService.cfe"),
     )
-    .map_err(|_| "Поместите mcp-1c-extension.cfe рядом с программой")?;
-    if hash(&bytes) != "74c2b074e51e6de7e44afe0f57b9bd1e737c87c1fbcea26c39a92791c77d98eb" {
+    .map_err(|_| "Поместите MCP_HTTPService.cfe рядом с программой")?;
+    if hash(&bytes) != "0e54430401dc7af3545da1c0338a4375441b3cebaba72298d24ba2da4c2fb3eb" {
         return Err("Неверная контрольная сумма CFE".into());
     }
     Ok(bytes)

@@ -88,16 +88,20 @@ impl Connection {
                     // Проверяем версию отдельным GET до единственной отправки POST.
                     let version =
                         Box::pin(self.call("service_version", &mut json!({}), trace)).await?;
-                    let release = version["version"]
-                        .as_str()
-                        .unwrap_or("")
-                        .split('.')
-                        .take(2)
-                        .map(str::parse::<u32>)
-                        .collect::<std::result::Result<Vec<_>, _>>()
-                        .map_err(|_| "Неизвестная версия HTTP-сервиса")?;
-                    if release.as_slice() < [0, 11].as_slice() {
-                        return Err("Нет подтверждения query_package/1. Требуется совместимый сервис 0.11+ или явный protocol=legacy для локального обработчика".into());
+                    if version["package_protocol"] == "mcp-1c-rust/1" {
+                        queries::prepare_distribution(a)?;
+                    } else {
+                        let release = version["version"]
+                            .as_str()
+                            .unwrap_or("")
+                            .split('.')
+                            .take(2)
+                            .map(str::parse::<u32>)
+                            .collect::<std::result::Result<Vec<_>, _>>()
+                            .map_err(|_| "Неизвестная версия HTTP-сервиса")?;
+                        if release.as_slice() < [0, 11].as_slice() {
+                            return Err("Нет подтверждения query_package/1. Требуется совместимый сервис 0.11+ или явный protocol=legacy для локального обработчика".into());
+                        }
                     }
                 }
                 ("query-package", true)

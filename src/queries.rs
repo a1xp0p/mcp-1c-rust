@@ -151,6 +151,35 @@ pub fn prepare(a: &mut Value) -> Result<()> {
     }
     Ok(())
 }
+// Отдельный CFE из поставки принимает уже разделённые операторы. Нумерация
+// остаётся общей с query_package/1, включая создание временных таблиц.
+pub fn prepare_distribution(a: &mut Value) -> Result<()> {
+    let ids = a.get("result_indices").cloned();
+    let mut params = json!({});
+    for pair in a["parameters"].as_array().ok_or("Нет параметров")? {
+        let name = pair["name"].as_str().ok_or("Нет имени параметра")?;
+        let mut v = pair["value"].clone();
+        if let Some((kind, id)) = v["value"]["type"].as_str().and_then(|s| s.split_once('.')) {
+            v["value"]["type"] = json!(format!("{}.{id}", metadata::kind(kind)));
+        }
+        params[name] = v;
+    }
+    a["parameters"] = params;
+    a.as_object_mut()
+        .ok_or("Нет пакета")?
+        .remove("result_indices");
+    prepare_legacy(a)?;
+    let tables = a["tables"].as_array().ok_or("Нет списка таблиц")?;
+    let selected = ids.unwrap_or_else(|| json!(tables.last().into_iter().collect::<Vec<_>>()));
+    if selected
+        .as_array()
+        .is_none_or(|v| v.iter().any(|id| !tables.contains(id)))
+    {
+        return Err("Для выдачи выберите операторы с табличным результатом".into());
+    }
+    a["result_indices"] = selected;
+    Ok(())
+}
 fn prepare_legacy(a: &mut Value) -> Result<()> {
     let raw = a["query"].as_str().ok_or("Укажите текст запроса")?;
     let parts = split(raw)?;
@@ -743,6 +772,24 @@ mod tests {
         let mut empty = json!({"query":"SELECT 1","result_indices":[]});
         prepare(&mut empty).unwrap();
         assert_eq!(empty["result_indices"], json!([]));
+    }
+    #[test]
+    fn distribution_keeps_statement_numbers() {
+        for (ids, expected) in [
+            (None, json!([2])),
+            (Some(json!([])), json!([])),
+            (Some(json!([1, 2])), json!([1, 2])),
+        ] {
+            let mut a = json!({"query":"SELECT &N AS X INTO T; SELECT X FROM T; SELECT 11","parameters":{"N":{"type":"number","value":"7"}}});
+            if let Some(ids) = ids {
+                a["result_indices"] = ids;
+            }
+            prepare(&mut a).unwrap();
+            prepare_distribution(&mut a).unwrap();
+            assert_eq!(a["result_indices"], expected);
+            assert_eq!(a["parameters"]["N"]["value"], "7");
+            assert_eq!(a["statements"].as_array().unwrap().len(), 3);
+        }
     }
     #[test]
     fn bad_packages_fail_before_transport() {

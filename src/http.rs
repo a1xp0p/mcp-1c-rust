@@ -5,6 +5,7 @@ use std::time::Duration;
 pub struct Connection {
     url: Url,
     full: bool,
+    execute: bool,
     bridge: Option<epf::Bridge>,
     client: Client,
     max_mib: usize,
@@ -52,6 +53,7 @@ impl Connection {
         Ok(Self {
             url,
             full: false,
+            execute: false,
             bridge: None,
             max_mib,
             client,
@@ -61,15 +63,29 @@ impl Connection {
     }
     /// Только локальные настройки подключения могут разрешить запись.
     pub fn with_access(mut self, mode: &str) -> Result<Self> {
+        if mode == "execute"
+            && self.url.scheme() != "https"
+            && !matches!(
+                self.url.host_str(),
+                Some("localhost" | "127.0.0.1" | "[::1]")
+            )
+        {
+            return Err("Для execute нужен HTTPS или loopback".into());
+        }
+        self.execute = mode == "execute" && self.bridge.is_none();
         self.full = match mode {
             "read_only" => false,
             "full" if self.bridge.is_none() => true,
-            _ => return Err("Укажите read_only или full для HTTP".into()),
+            "execute" if self.execute => false,
+            _ => return Err("Укажите read_only, full или execute для HTTP".into()),
         };
         Ok(self)
     }
     pub fn full_access(&self) -> bool {
         self.full && self.bridge.is_none()
+    }
+    pub fn execution_access(&self) -> bool {
+        self.execute && self.bridge.is_none()
     }
     pub fn is_http(&self) -> bool {
         self.bridge.is_none()
@@ -87,6 +103,7 @@ impl Connection {
     ) -> Result<Value> {
         trace.source(if self.bridge.is_some() { "EPF" } else { "HTTP" });
         let write = records::is_mutation(name);
+        let execution = jobs::execution(name);
         if write && !self.full_access() {
             return Err("Подключение только для чтения".into());
         }
@@ -101,6 +118,26 @@ impl Connection {
             return records::compare(a, &left, &right);
         }
         let (route, post) = match name {
+            "job_diagnose" => {
+                jobs::diagnose(a)?;
+                ("job-diagnose", true)
+            }
+            _ if execution => {
+                if !self.execution_access() {
+                    return Err("Нет разрешения execute".into());
+                }
+                let payload = jobs::prepare(name, a)?;
+                let info = Box::pin(self.call("service_version", &mut json!({}), trace)).await?;
+                if info["execute_protocol"] != "mcp-1c-rust/execute-1"
+                    || info["can_execute"] != true
+                {
+                    return Err(
+                        "Нужен защищённый HTTP-сервис execute-1 и разрешение пользователя".into(),
+                    );
+                }
+                *a = payload;
+                ("execute", true)
+            }
             "service_info" => ("version", false),
             "extension_inventory" => ("extensions-info", false),
             "read_record" | "create_record" | "update_record" | "delete_record" => {
@@ -260,6 +297,11 @@ impl Connection {
         } else {
             self.client.get(u)
         };
+        if execution {
+            r = r
+                .header("X-MCP-Access", "execute")
+                .timeout(Duration::from_secs(a["timeout"].as_u64().unwrap()));
+        }
         if name == "query_package" {
             r = r.timeout(Duration::from_secs(a["timeout"].as_u64().unwrap()))
         }
@@ -270,7 +312,7 @@ impl Connection {
             r = r.basic_auth(&self.user, Some(&self.password))
         }
         let mut resp = r.send().await.map_err(|e| {
-            if write {
+            if write || execution {
                 "Соединение прервано. Статус записи неизвестен, проверьте данные перед повтором"
             } else if e.is_timeout() {
                 "Истёк таймаут HTTP-запроса к 1С"
@@ -320,12 +362,20 @@ impl Connection {
         let v: Value =
             serde_json::from_slice(bytes.strip_prefix(&[239, 187, 191]).unwrap_or(&bytes))
                 .map_err(|_| "Ожидался JSON от 1С")?;
+        if execution {
+            return jobs::response(name, v);
+        }
+        if name == "job_diagnose"
+            && (v["contract_version"] != "JOB-DIAG-1" || v["request_id"] != a["request_id"])
+        {
+            return Err("Сервис не подтвердил JOB-DIAG-1".into());
+        }
         if name == "service_info" {
             if !v["version"].is_string() {
                 return Err("Нет версии HTTP-сервиса".into());
             }
             return Ok(
-                json!({"version":v["version"],"access":if self.full_access(){"full"}else{"read_only"},"record_protocol":v["record_protocol"],"role_write":v["can_write"]==true,"can_write":self.full_access()&&v["record_protocol"]=="mcp-1c-rust/records-1"&&v["can_write"]==true,"package_protocol":v["package_protocol"]}),
+                json!({"version":v["version"],"access":if self.execution_access(){"execute"}else if self.full_access(){"full"}else{"read_only"},"can_execute":self.execution_access()&&v["execute_protocol"]=="mcp-1c-rust/execute-1"&&v["can_execute"]==true,"record_protocol":v["record_protocol"],"role_write":v["can_write"]==true,"can_write":self.full_access()&&v["record_protocol"]=="mcp-1c-rust/records-1"&&v["can_write"]==true,"package_protocol":v["package_protocol"]}),
             );
         }
         if name == "extension_inventory" {

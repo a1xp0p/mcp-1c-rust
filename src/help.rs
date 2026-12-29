@@ -35,7 +35,7 @@ pub fn help() {
   Без источников доступны справка BSL и шаблоны форм.
 
 Подключения
-  --access read_only|full    Доступ к данным 1С. По умолчанию только чтение.
+  --access read_only|full|execute    Доступ к 1С. По умолчанию только чтение. execute требует execute-1.
   --base URL                 Адрес HTTP-сервиса 1С (MCP_1C_BASE_URL).
                              Используйте HTTPS. HTTP передаёт данные без шифрования.
   --user ИМЯ                 Пользователь HTTP-сервиса (MCP_1C_USER).

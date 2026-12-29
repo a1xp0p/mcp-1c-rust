@@ -1,4 +1,31 @@
-# Инструменты и шаблоны MCP · 2.3.0
+# Инструменты и шаблоны MCP · 2.8.0
+
+## Инструменты разработки 2.4–2.8
+
+| Команда | Аргументы | Назначение |
+|---|---|---|
+| `generate_bsl` | mode, name, fields?, query? | Каркас procedure, function или query с установкой именованных параметров из fields |
+| `generate_print_form` | name, fields | BSL для макета name с областями Шапка и Строка. Для сборки макета есть scripts/New-PrintForm.ps1 |
+| `async_convert` | code | Один русскоязычный метод, прямые вызовы Вопрос и Предупреждение. Сверьте вызывающий код |
+| `optimize_query` | query, context? | До 100 лексических рекомендаций со строками. context=loop для вызова в цикле. Результат требует проверки на данных |
+| `managed_form_edit` | content, name, element?, field, mode, expected?, replacement? | Простое свойство field элемента name в Form.xml. element уточняет тип. set и remove сверяют expected, add дописывает свойство в конец развёрнутого узла. Проверьте порядок по схеме |
+| `ordinary_form_info` | content | Form.bin в base64. Каталог и начало текстовых записей 32-битного контейнера с одиночными страницами |
+| `ordinary_form_edit` | content, expected, replacement | Только уникальное простое значение в кавычках записи form. Длина UTF-8 должна совпасть. Результат content в base64 |
+| `job_diagnose` | job_kind, job_id, start_date, end_date | HTTP JOB-DIAG-1. background или scheduled, UUID и местное время ГГГГ-ММ-ДДTчч:мм:сс |
+
+### Отдельный режим execute
+
+Требования к [HTTP-сервису и правам](README.md#исполнение-bsl-и-задания) проверяются перед отправкой. Команды доступны по HTTP в режиме execute. Результаты списков ограничены первыми limit записями в порядке платформы, по умолчанию 50.
+
+| Команда | Аргументы | Назначение |
+|---|---|---|
+| `execute_bsl` | code, mode, confirm, timeout? | full для операторов, eval для выражений. Оба режима требуют confirm=true. До 65536 байт кода, ожидание 1–120 секунд |
+| `list_background_jobs` | limit? | Фоновые задания |
+| `list_scheduled_jobs` | limit? | Регламентные задания |
+| `get_background_job` | job_id | Снимок по UUID фонового задания |
+| `job_history` | job_id, limit? | Фоновые запуски по UUID регламентного задания |
+| `job_run` | job_id, confirm | Ручной запуск включённого задания по UUID через РегламентныеЗаданияСлужебный.ВыполнитьРегламентноеЗаданиеВручную БСП, confirm=true |
+| `job_cancel` | job_id, confirm | Запрос отмены активного фонового задания по UUID, confirm=true. Сверьте итоговый статус |
 
 ## Проверки и сценарии 2.3
 

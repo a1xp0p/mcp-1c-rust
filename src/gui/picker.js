@@ -1,13 +1,14 @@
 'use strict';
 // Общий диалог PIM и редактора. Адрес 1С не равен адресу HTTP-публикации.
-async function pickOneC(load,install,add){
+async function pickOneC(load,install,add,connection){
+ const single=connection!==undefined;
  const d=document.createElement('dialog');
  d.id='oneCPicker';
  d.innerHTML=`<style>
  #oneCPicker{padding:22px;border:none;border-radius:16px;background:white;color:#24374a;width:min(760px,94vw);max-height:92vh;overflow:auto;box-shadow:0 12px 70px #1235;font:14px/1.45 "Segoe UI",sans-serif}
  #oneCPicker::backdrop{background:#10283f66}
  #oneCPicker .line{display:flex;align-items:center;gap:10px;margin:8px 0}
- #oneCPicker input:not([type=checkbox]),#oneCPicker select{min-width:0;width:100%;padding:8px;border:1px solid #c2cdd8;border-radius:7px;background:white;color:#193450}
+ #oneCPicker input:not([type=checkbox]):not([type=radio]),#oneCPicker select{min-width:0;width:100%;padding:8px;border:1px solid #c2cdd8;border-radius:7px;background:white;color:#193450}
  #oneCPicker button{padding:8px 12px;background:#edf2f6;border:0;border-radius:8px;color:#183852;cursor:pointer}
  #oneCPicker .primary{background:#166a68;color:white}
  #oneCPicker button:disabled{opacity:.5;cursor:default}
@@ -23,7 +24,7 @@ async function pickOneC(load,install,add){
  <div class="bases"></div>
  <div class="line"><button class="primary">Добавить выбранные</button><small>Укажите адрес сервиса /hs/mcp-1c или каталог выгрузки XML. Доступ к данным потребует отдельной настройки.</small></div>
  <details><summary style="cursor:pointer">Установка расширения MCP_HTTPService</summary>
- <small>Только для файловых и серверных баз. Создайте резервную копию. Для установки нужен MCP_HTTPService.cfe 1.0.0 рядом с EXE. Он заменит одноимённое расширение. Не устанавливайте поверх сервиса 0.11 или новее. После установки опубликуйте HTTP-сервис.</small>
+ <small>Только для файловых и серверных баз. Создайте резервную копию. Для установки нужен MCP_HTTPService.cfe 2.8.0 рядом с EXE. Он заменит одноимённое расширение. Проверьте совместимость на копии перед заменой стороннего сервиса. После установки опубликуйте HTTP-сервис.</small>
  <select aria-label="Конфигуратор"></select>
  <div class="line"><input placeholder="Администратор 1С" autocomplete="off"><input type="password" placeholder="Пароль 1С" autocomplete="new-password"></div>
  <small>Общие реквизиты для выбранных баз. Пароль не сохраняется, но виден в командной строке Конфигуратора.</small>
@@ -31,9 +32,14 @@ async function pickOneC(load,install,add){
  <output role="status">Чтение списка запуска 1С…</output>`;
  const q=s=>d.querySelector(s),out=q('output'),list=q('.bases'),platform=q('select'),save=q('.primary'),run=q('[data-install]'),pass=q('[type=password]');
  let busy=false;
+ if(single){
+  q('strong').textContent='Установка для подключения «'+(connection||'без названия')+'»';
+  save.parentElement.remove();q('details').open=true;
+  q('details small').insertAdjacentText('afterbegin','Сверьте адрес базы из списка запуска 1С. Совпадение имени не гарантирует совпадения базы. ');
+ }
  const rows=[],selected=()=>rows.filter(r=>r.box.checked);
  function refresh(){
-  const s=selected();save.disabled=busy||!s.length;run.disabled=busy||!platform.value||!s.length||s.some(r=>r.item.kind==='web');
+  const s=selected();save.disabled=busy||!s.length;run.disabled=busy||!platform.value||!s.length||s.some(r=>r.item.kind==='web'||r.el.hidden);
   save.textContent='Добавить выбранные ('+s.length+')';
  }
  q('[data-close]').onclick=()=>d.close();
@@ -42,7 +48,7 @@ async function pickOneC(load,install,add){
  d.onkeydown=e=>{
   if(e.key!=='Enter'||e.isComposing)return;
   e.stopPropagation();e.preventDefault();
-  if(e.ctrlKey)return save.click();
+  if(e.ctrlKey)return single?undefined:save.click();
   const inputs=[...d.querySelectorAll('input,select')].filter(x=>x.offsetWidth&&!x.disabled);
   inputs[(inputs.indexOf(e.target)+1)%inputs.length]?.focus()
  };
@@ -58,13 +64,18 @@ async function pickOneC(load,install,add){
    el.querySelector('b').textContent=name.value=item.name;
    el.querySelector('small').textContent=({file:'Файловая',server:'Серверная',web:'Веб'})[item.kind]+' · '+item.target;
    url.value=item.url;
-   box.onchange=()=>{el.querySelector('div').hidden=!box.checked;refresh()};
+   if(single){box.type='radio';box.name='installBase';box.disabled=item.kind==='web'}
+   box.onchange=()=>{el.querySelector('div').hidden=single||!box.checked;refresh()};
    rows.push({el,item,box,name,url,dump});list.append(el)
+  }
+  if(single&&connection){
+   const matches=rows.filter(r=>r.item.name.trim().toLowerCase()===connection.toLowerCase());
+   if(matches.length===1&&!matches[0].box.disabled){matches[0].box.checked=true;matches[0].el.scrollIntoView({block:'nearest'})}
   }
   out.textContent=rows.length?'':'Базы не найдены в списках 1C\\1CEStart';
  }catch(e){out.textContent=String(e)}
- q('[type=search]').oninput=e=>{for(const r of rows)r.el.hidden=!r.el.textContent.toLowerCase().includes(e.target.value.toLowerCase().trim())};
- function lock(value){busy=value;d.querySelectorAll('input,button,select').forEach(x=>x.disabled=value);refresh()}
+ q('[type=search]').oninput=e=>{for(const r of rows)r.el.hidden=!r.el.textContent.toLowerCase().includes(e.target.value.toLowerCase().trim());refresh()};
+ function lock(value){busy=value;d.querySelectorAll('input,button,select').forEach(x=>x.disabled=value);if(single)for(const r of rows)r.box.disabled=value||r.item.kind==='web';refresh()}
  save.onclick=async()=>{
   lock(true);
   try{

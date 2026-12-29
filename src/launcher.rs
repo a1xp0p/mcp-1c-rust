@@ -213,7 +213,7 @@ fn payload() -> Result<Vec<u8>> {
             .with_file_name("MCP_HTTPService.cfe"),
     )
     .map_err(|_| "Поместите MCP_HTTPService.cfe рядом с программой")?;
-    if hash(&bytes) != "8cb7d0e4c35069a004e5ab14ddb98886b9e3ea49d55086951f57f4fa92042cf8" {
+    if hash(&bytes) != include_str!("../extension/SHA256.txt").trim() {
         return Err("Неверная контрольная сумма CFE".into());
     }
     Ok(bytes)
@@ -299,7 +299,7 @@ pub fn install(m: &Value) -> Result<Value> {
         .collect::<Vec<_>>()
         .join("\n");
     let msg = format!(
-        "Установить MCP_HTTPService и обновить конфигурацию БД?\n\n{names}\n\nСуществующее расширение будет заменено. Убедитесь, что есть резервные копии. Операцию нельзя отменить. Продолжить?"
+        "Установить MCP_HTTPService 2.8.0 и обновить конфигурацию БД?\n\n{names}\n\nСуществующее расширение будет заменено. Убедитесь, что есть резервные копии. Операцию нельзя отменить. Продолжить?"
     );
     if unsafe {
         MessageBoxW(

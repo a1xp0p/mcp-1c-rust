@@ -195,6 +195,7 @@ function restore(){
  edit();go(tab);changed(false);message('Настройки на этом компьютере')
 }
 async function init(){
+ $('installSelected').onclick=()=>pickOneC(()=>call('installed'),data=>call('install',data),null,point().name.trim());
  $('installed').onclick=()=>canLeave()&&pickOneC(()=>call('installed'),data=>call('install',data),rows=>{
   const names=[...cfg.bases,...rows].map(b=>b.name.trim().toLowerCase());
   if(new Set(names).size!==names.length)throw Error('Укажите уникальные названия баз');

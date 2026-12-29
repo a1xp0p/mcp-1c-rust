@@ -43,5 +43,14 @@ async function smoke(){
  const picker=$('oneCPicker');picker.querySelector('article input').click();
  assert(picker.querySelector('[data-install]').disabled,'web guard');
  await picker.querySelector('.primary').onclick();assert(imported[0].name==='Демо','import');
+ picker.remove();
+ let sent;
+ const entries=[{id:'one',name:'А',kind:'file',target:'C:/A'},{id:'two',name:'Б',kind:'server',target:'server/base'}];
+ await pickOneC(()=>({entries,platforms:['demo']}),v=>{sent=v;return 'ok'},null,'Б');
+ const dialog=$('oneCPicker');
+ assert(dialog.querySelector('details').open&&dialog.querySelectorAll('input:checked').length===1,'single install');
+ await dialog.querySelector('[data-install]').onclick();
+ assert(sent.ids.length===1&&sent.ids[0]==='two','install target');
+ dialog.close();
  send({action:'complete'})
 }

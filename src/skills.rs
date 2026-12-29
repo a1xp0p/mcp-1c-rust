@@ -56,7 +56,7 @@ mod tests {
     use super::*;
     #[test]
     fn skills_match_server() {
-        let tools = Server::catalog_access(true, true, true);
+        let tools = Server::catalog_mode(true, true, true, true);
         #[cfg(feature = "project")]
         let tools: Vec<_> = tools.into_iter().chain(project::tools()).collect();
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("skills");

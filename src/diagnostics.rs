@@ -352,6 +352,10 @@ impl<'a> Trace<'a> {
                 && !tool.starts_with("memory_")
                 && !tool.starts_with("external_")
                 && !crate::is_mutation(tool)
+                && !crate::jobs::execution(tool)
+                && !crate::development::TOOLS
+                    .iter()
+                    .any(|entry| entry.0 == tool)
                 && !matches!(
                     tool,
                     "read_record" | "compare_records" | "service_info" | "extension_inventory"

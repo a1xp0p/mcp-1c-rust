@@ -4,6 +4,7 @@ mod bases;
 mod cache;
 pub mod cli;
 mod details;
+mod development;
 pub mod diagnostics;
 mod dump;
 pub mod epf;
@@ -17,11 +18,13 @@ mod help;
 mod http;
 mod index;
 mod insights;
+mod jobs;
 #[cfg(all(windows, feature = "gui"))]
 pub mod launcher;
 mod live;
 pub mod memory;
 mod metadata;
+mod ordinary;
 mod platform;
 #[cfg(feature = "project")]
 pub mod project;
@@ -35,7 +38,9 @@ mod sessions;
 mod skills;
 mod workflow;
 mod xml_tools;
-pub use records::is_mutation;
+pub fn is_mutation(name: &str) -> bool {
+    records::is_mutation(name) || matches!(name, "execute_bsl" | "job_cancel" | "job_run")
+}
 pub mod rpc;
 mod search;
 pub use dump::Dump;
@@ -67,10 +72,13 @@ impl Server {
         if !self.bases.is_empty() {
             return self.named_tools();
         }
-        let mut tools = Self::catalog_access(
+        let mut tools = Self::catalog_mode(
             self.online.is_some(),
             self.dump.is_some(),
             self.online.as_ref().is_some_and(Connection::full_access),
+            self.online
+                .as_ref()
+                .is_some_and(Connection::execution_access),
         );
         if self.online.as_ref().is_some_and(|c| !c.is_http()) {
             tools.retain(|t| {
@@ -78,6 +86,7 @@ impl Server {
                     t["name"].as_str(),
                     Some(
                         "service_info"
+                            | "job_diagnose"
                             | "extension_inventory"
                             | "read_record"
                             | "compare_records"
@@ -108,6 +117,9 @@ impl Server {
     }
     // Режим выбирается владельцем подключения. Ни один аргумент модели не может его изменить.
     pub fn catalog_access(online: bool, dump: bool, full: bool) -> Vec<Value> {
+        Self::catalog_mode(online, dump, full, false)
+    }
+    fn catalog_mode(online: bool, dump: bool, full: bool, execute: bool) -> Vec<Value> {
         let mut list = vec![];
         let mut add = |name: &str, description: &str, fields: &str| {
             let mut props = json!({});
@@ -179,6 +191,21 @@ impl Server {
             }
             list.push(json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":props,"required":required,"additionalProperties":false}}))
         };
+        for &(n, d, f) in development::TOOLS {
+            add(n, d, f)
+        }
+        if online {
+            add(
+                "job_diagnose",
+                "Диагностика JOB-DIAG-1, job_kind background или scheduled, местное время ГГГГ-ММ-ДДTчч:мм:сс",
+                "job_kind job_id start_date end_date",
+            );
+            if execute {
+                for &(n, d, f) in jobs::EXEC {
+                    add(n, d, f)
+                }
+            }
+        }
         for &(n, d, f) in insights::GLOBAL {
             add(n, d, f)
         }
@@ -544,6 +571,10 @@ impl Server {
             if !valid {
                 return Err("Неизвестный параметр или неверный тип".into());
             }
+        }
+        if development::TOOLS.iter().any(|entry| entry.0 == name) {
+            trace.source("local");
+            return development::call(name, &args);
         }
         if name == "workflow_check" {
             let mut reports = json!({});

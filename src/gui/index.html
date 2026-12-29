@@ -8,8 +8,10 @@
  <nav id="nav">
   <button data-tab="sources" class="selected"><i data-icon="db"></i>Подключения</button>
   <button data-tab="launch"><i data-icon="tune"></i>Параметры запуска</button>
+  <button data-tab="analysis"><i data-icon="index"></i>Индекс и память</button>
   <button data-tab="debug"><i data-icon="pulse"></i>Диагностика<span id="led" hidden></span></button>
   <button data-tab="output"><i data-icon="file"></i>Конфигурация</button>
+  <button data-tab="manual"><i data-icon="book"></i>Справка<kbd>F1</kbd></button>
  </nav>
  <div class="split"></div><div class="caption">Базы и выгрузки <span id="amount"></span></div>
  <div id="baseList"></div>
@@ -31,7 +33,7 @@
  <div class="card">
   <div class="row head"><h2>Источник 1С</h2><button id="duplicate">Создать копию</button><button id="remove" class="danger">Удалить</button></div>
   <div class="grid"><label>Название<input id="bname" placeholder="Например, Торговля" maxlength="96"></label>
-  <label>Подключение<select id="kind"><option value="http">HTTP-сервис</option><option value="xml">Выгрузка XML</option><option value="both">HTTP + XML</option></select></label></div>
+  <label>Подключение<select id="kind"><option value="http">HTTP-сервис</option><option value="xml">Выгрузка XML / EDT</option><option value="both">HTTP + XML / EDT</option></select></label></div>
   <div id="http">
    <label>Адрес сервиса<input id="url" type="url" placeholder="https://server.example.org/base/hs/mcp-1c" autocomplete="off"></label>
    <div id="plain" class="warning" hidden>По HTTP логин, пароль и данные передаются без шифрования.</div>
@@ -43,7 +45,8 @@
    <label>Доступ к данным<select id="dbAccess"><option value="">Только чтение</option><option value="full">Полный доступ · создание, изменение, пометка на удаление</option></select><small>Запись требует роли MCP_Запись и прав 1С. Клиент MCP сможет менять данные.</small></label>
    <div class="grid"><label>Таймаут, с<input type="number" min="1" max="3600" id="timeout"></label><label>Ответ до, МиБ<input type="number" min="1" max="512" id="max"></label></div>
   </div>
-  <div id="xml"><label>Каталог выгрузки с Configuration.xml</label><div class="row"><input id="dump" placeholder="C:\1C\XML"><button data-pick="dump" class="border">Обзор…</button></div></div>
+  <div id="xml"><label>Каталог выгрузки XML или проекта EDT</label><div class="row"><input id="dump" placeholder="C:\1C\XML"><button data-pick="dump" class="border">Обзор…</button></div></div>
+  <label>Ключ заметок этой базы<input id="notesKey" placeholder="По умолчанию — название подключения"><small>Постоянный ключ сохранит доступ к заметкам при переименовании базы.</small></label>
   <div class="row check"><button class="border" id="test"><i data-icon="pulse"></i>Проверить</button><span id="testStatus" role="status"></span></div>
  </div>
  <div class="row"><p id="scope" class="hint"></p><button class="border" id="selectOnly">Только эта база</button><button class="border" id="selectAll">Включить все базы</button></div>
@@ -63,6 +66,43 @@
  <p id="projectInfo">Оставьте поле пустым для работы без записи. Указывайте только доверенную копию проекта. В режиме нескольких баз запись недоступна.</p>
  <div class="row"><input id="project" placeholder="Каталог проекта · необязательно"><button data-pick="project" class="border">Обзор…</button></div></div>
  <div class="card"><h2>Локальные настройки</h2><p id="location" class="mono"></p></div>
+</section>
+<section id="analysis" hidden>
+ <div class="card">
+  <div class="row head"><h2>Постоянный индекс</h2><button class="border" data-guide="--index-dir">Справка</button></div>
+  <p>SQLite сохраняет исходный код и метаданные. Выберите закрытый каталог вне выгрузок. Для каждой выгрузки создаётся отдельный файл.</p>
+  <label for="index_dir">Каталог SQLite · --index-dir</label>
+  <div class="row"><input id="index_dir" placeholder="D:\Private\1c-index"><button class="border" data-pick="index_dir">Обзор…</button></div>
+  <p id="indexHint"></p>
+ </div>
+ <div class="card">
+  <div class="row head"><h2>Отчёты анализа и тестов</h2><button class="border" data-guide="--sarif">Справка</button></div>
+  <p id="reportHint"></p>
+  <div id="reportFields">
+   <label for="sarif">bsl-analyzer · --sarif</label>
+   <div class="row"><input id="sarif" placeholder="D:\Reports\bsl-analyzer.sarif"><button class="border" data-pick="sarif">Обзор…</button></div>
+   <label for="junit">YAxUnit · --junit</label>
+   <div class="row"><input id="junit" placeholder="D:\Reports\junit.xml"><button class="border" data-pick="junit">Обзор…</button></div>
+   <p>Сервер читает готовые файлы до 16 МиБ. Оставьте поля пустыми, если отчёты не нужны.</p>
+  </div>
+ </div>
+ <div class="card">
+  <div class="row head"><h2>Локальная память</h2><button class="border" data-guide="--memory-dir">Справка</button></div>
+  <p>Заметки разделены по ключам. Шаблоны общие для всех баз в каталоге.</p>
+  <label for="memory_dir">Каталог памяти · --memory-dir</label>
+  <div class="row"><input id="memory_dir" placeholder="Пусто — память выключена"><button class="border" data-pick="memory_dir">Обзор…</button></div>
+  <label id="keyBox">Ключ заметок · --memory-id<input id="memory_id" placeholder="Например, Учебная"></label>
+  <p id="keyHint"></p>
+  <label class="tick"><input id="memory_write" type="checkbox">Разрешить добавление и удаление карточек · --memory-write</label>
+  <p>Для чтения нужен существующий каталог. При разрешённой записи сервер может создать новый.</p>
+ </div>
+</section>
+<section id="manual" hidden>
+ <div class="helpBar">
+  <div class="row"><input type="search" id="helpSearch" aria-label="Поиск по всей справке" placeholder="Искать по всей справке, например --dump, права или FTS5"><button id="helpReset" class="border">Сбросить</button></div>
+  <div class="row"><select id="helpGroup" aria-label="Раздел справки"><option value="">Все разделы</option></select><span id="helpCount" role="status"></span></div>
+ </div>
+ <div id="helpResults"></div>
 </section>
 <section id="debug" hidden>
  <div class="card"><h2>Отладка сервера</h2>

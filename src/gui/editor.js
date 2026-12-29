@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id);
-const icons={db:'M4 5c0-4 16-4 16 0s-16 4-16 0v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0',tune:'M3 6h5m4 0h9M3 12h10m4 0h4M3 18h3m4 0h11M8 4h4v4H8zM13 10h4v4h-4zM6 16h4v4H6z',file:'M5 2h10l4 4v16H5zM14 2v6h5M9 12h6M9 16h6',pulse:'M2 12h5l3-9 4 18 3-9h5',plus:'M4 12h16M12 4v16',import:'M12 2v13m-5-5 5 5 5-5M4 16v5h16v-5',export:'M12 15V2m-5 5 5-5 5 5M4 16v5h16v-5'};
+const icons={book:'M12 6Q7 2 2 5V20Q7 17 12 21Q17 17 22 20V5Q17 2 12 6V21',index:'M2 7L12 2L22 7L12 12Z M2 12L12 17L22 12 M2 17L12 22L22 17',db:'M4 5c0-4 16-4 16 0s-16 4-16 0v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0',tune:'M3 6h5m4 0h9M3 12h10m4 0h4M3 18h3m4 0h11M8 4h4v4H8zM13 10h4v4h-4zM6 16h4v4H6z',file:'M5 2h10l4 4v16H5zM14 2v6h5M9 12h6M9 16h6',pulse:'M2 12h5l3-9 4 18 3-9h5',plus:'M4 12h16M12 4v16',import:'M12 2v13m-5-5 5 5 5-5M4 16v5h16v-5',export:'M12 15V2m-5 5 5-5 5 5M4 16v5h16v-5'};
 for(const el of document.querySelectorAll('i[data-icon]'))el.innerHTML='<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[el.dataset.icon]+'"/></svg>';
 const send=msg=>window.ipc.postMessage(JSON.stringify(msg));
 let serial=0;
@@ -10,7 +10,7 @@ function call(action,data={}){
  return new Promise((ok,fail)=>{pending.set(id,{ok,fail});send({...data,action,id})})
 }
 window.reply=(id,res)=>{const waiter=pending.get(id);if(!waiter)return;pending.delete(id);res.error?waiter.fail(Error(res.error)):waiter.ok(res.value)};
-const fresh=()=>({bases:[],mode:'reference',active:0,port:0,epf_dump:'',clean:true,project:'',console:'normal',debug:false,bodies:false,log:'',name:'onec',format:'standard'});
+const fresh=()=>({bases:[],mode:'reference',active:0,port:0,epf_dump:'',epf_sarif:'',epf_junit:'',index_dir:'',memory_dir:'',memory_id:'',memory_write:false,clean:true,project:'',console:'normal',debug:false,bodies:false,log:'',name:'onec',format:'standard'});
 const blank=()=>({name:'',base:'',user:'',dump:'',timeout:30,max_mib:16,credential:'',password_env:''});
 let cfg,meta,index=0,dirty=false,tab='sources',previewId=0,offset=0;
 const point=()=>cfg.bases[index];
@@ -50,7 +50,7 @@ function edit(){
  toggle('empty',!b);toggle('details',!!b);
  $('password').value='';$('testStatus').textContent='';
  if(!b)return;
- $('bname').value=b.name;$('url').value=b.base;$('user').value=b.user;$('dump').value=b.dump;
+ $('notesKey').value=b.memory_id||'';$('bname').value=b.name;$('url').value=b.base;$('user').value=b.user;$('dump').value=b.dump;
  $('dbAccess').value=b.access==='full'?'full':'';$('timeout').value=b.timeout;$('max').value=b.max_mib;
  $('kind').value=b.dump?(b.base?'both':'xml'):'http';
  $('auth').value=b.credential?'vault':b.password_env?'env':'none';
@@ -76,7 +76,7 @@ function readBase(e){
  if(url!==b.base||user!==b.user||$('auth').value!=='vault'){
   b.credential='';$('password').value=''
  }
- b.name=$('bname').value.trim();b.base=url;b.user=user;
+ b.memory_id=$('notesKey').value.trim();b.name=$('bname').value.trim();b.base=url;b.user=user;
  b.dump=$('kind').value==='http'?'':$('dump').value.trim();
  b.password_env=http&&$('auth').value==='env'?$('env').value.trim():'';
  b.access=http?$('dbAccess').value:'';
@@ -89,7 +89,25 @@ function add(b){
  if(index===0&&cfg.mode==='reference'){cfg.active=0;cfg.mode='single'}
  edit();go('sources');changed();$('bname').focus();$('bname').select()
 }
+function reportTarget(){
+ return cfg.mode==='single'?cfg.bases[cfg.active]:cfg.mode==='epf'?cfg:null
+}
+function analysisOptions(){
+ const b=reportTarget(),single=cfg.mode==='single',multi=cfg.mode==='multi';
+ const eligible=single?b?.dump:cfg.mode==='epf'?cfg.epf_dump:false;
+ const hasDump=multi?cfg.bases.some(row=>row.dump):eligible;
+ for(const id of ['index_dir','memory_dir','memory_id'])$(id).value=cfg[id]||'';
+ $('indexHint').textContent=!hasDump?'Индекс не передаётся без выгрузки. Выберите источник в параметрах запуска.':cfg.index_dir?'Доступен поиск search_code с mode=fts. После правок обновите индекс через index_refresh.':cfg.clean?'Без каталога индекс хранится только в памяти.':'Если поле пусто, проверьте MCP_1C_INDEX_DIR в окружении клиента.';
+ toggle('reportFields',!!eligible);
+ $('reportHint').textContent=eligible?'Отчёты для подключения «'+(single?b.name:'EPF')+'».':multi?'Отчёты доступны в режиме одной базы. Сохранённые пути не попадут в bases.json.':'Выберите одну базу с выгрузкой XML или EDT либо EPF с выгрузкой.';
+ for(const id of ['sarif','junit'])$(id).value=b?.[single?id:'epf_'+id]||'';
+ toggle('keyBox',!single&&!multi);
+ $('keyHint').textContent=multi?'Каждая база использует свой ключ из раздела «Подключения».':single?'Ключ из раздела «Подключения» — '+(b?.memory_id||b?.name||'не выбран'):'При включённой памяти укажите постоянный ключ.';
+ $('memory_write').disabled=!cfg.memory_dir;
+ $('memory_write').checked=!!cfg.memory_dir&&cfg.memory_write;
+}
 function launch(){
+ analysisOptions();
  toggle('singleBox',cfg.mode==='single');toggle('epf',cfg.mode==='epf');
  $('modeInfo').textContent=({multi:'Клиент получает все перечисленные базы. Модель выбирает базу по имени.',single:'Только выбранное подключение. Имя базы в вызовах инструментов не требуется.',reference:'Без обращения к базе 1С. Доступны справка BSL и шаблоны форм.',epf:'Локальное сопряжение с уже запущенной обработкой.'})[cfg.mode];
  $('envHint').textContent=cfg.clean?'Используются только явно заданные источники.':'Клиент может передать адрес, дамп, логин и пароль через окружение. Проверьте переменные перед запуском.';
@@ -111,7 +129,7 @@ function readOptions(){
  launch();list();changed();
  if(tab==='output')preview()
 }
-const titles={sources:['Подключения','Сервисы 1С и каталоги XML'],launch:['Параметры запуска','Настройки автономного сервера по stdio'],debug:['Диагностика','Настройки записи и просмотр локального журнала'],output:['Конфигурация','Подключение сервера к клиенту ИИ']};
+const titles={analysis:['Индекс и память','Поиск по выгрузкам, отчёты и локальные заметки'],manual:['Справка','Возможности, командная строка и инструменты MCP'],sources:['Подключения','Сервисы 1С, выгрузки XML и проекты EDT'],launch:['Параметры запуска','Настройки автономного сервера по stdio'],debug:['Диагностика','Настройки записи и просмотр локального журнала'],output:['Конфигурация','Подключение сервера к клиенту ИИ']};
 function go(next){
  if(next!==tab&&!canLeave())return;
  tab=next;
@@ -120,6 +138,7 @@ function go(next){
  [$('title').textContent,$('subtitle').textContent]=titles[tab];
  $('scroll').scrollTop=0;toggle('toOutput',tab!=='output');
  populate();fields();
+ if(tab==='manual'){$('helpSearch').focus();$('helpSearch').select()}
  if(tab==='output')preview();
  if(tab==='debug')logs().catch(e=>message(e.message,true))
 }
@@ -188,8 +207,17 @@ async function init(){
  restore();
  for(const el of document.querySelectorAll('[data-tab]'))el.onclick=()=>go(el.dataset.tab);
  for(const el of document.querySelectorAll('[data-pick]'))el.onclick=async()=>{
-  try{const id=el.dataset.pick,v=await call(id==='log'?'log':'folder');if(v){$(id).value=v;$(id).dispatchEvent(new Event('input'))}}
+  try{const id=el.dataset.pick,v=await call(['log','sarif','junit'].includes(id)?id:'folder');if(v){$(id).value=v;$(id).dispatchEvent(new Event('input'))}}
   catch(e){message(e.message,true)}
+ };
+ for(const id of ['index_dir','memory_dir','memory_id','memory_write','sarif','junit'])$(id).oninput=()=>{
+  const el=$(id),pos=el.selectionStart;
+  if(id==='sarif'||id==='junit')reportTarget()[cfg.mode==='single'?id:'epf_'+id]=el.value.trim();
+  else cfg[id]=el.type==='checkbox'?el.checked:el.value.trim();
+  if(!cfg.memory_dir)cfg.memory_write=false;
+  const raw=el.value;analysisOptions();
+  if(pos!==null){el.value=raw;el.setSelectionRange(pos,pos)}
+  changed()
  };
  for(const el of document.querySelectorAll('#details input:not(#password),#details select'))el.oninput=readBase;
  $('password').oninput=()=>changed();
@@ -200,7 +228,7 @@ async function init(){
  bind('selectAll',()=>{cfg.mode='multi';go('sources');changed()});
  bind('toOutput',()=>go('output'));bind('reference',()=>{cfg.mode='reference';go('output');changed()});
  bind('first',()=>add(blank()));bind('add',()=>add(blank()));
- bind('duplicate',()=>add({...point(),name:point().name+' · копия',credential:'',password_env:''}));
+ bind('duplicate',()=>add({...point(),name:point().name+' · копия',sarif:'',junit:'',memory_id:'',credential:'',password_env:''}));
  bind('remove',()=>{
   if(!confirm('Удалить подключение из редактора? Файлы базы, снимки и пароли в Windows сохранятся.'))return;
   cfg.bases.splice(index,1);
@@ -241,6 +269,7 @@ async function init(){
   const fields=[...document.querySelectorAll('input,select')].filter(el=>!el.disabled&&el.getClientRects().length);
   fields[(fields.indexOf(e.target)+1)%fields.length]?.focus()
  });
+ setupManual(await call('manual'));
  if(window.testMode)await smoke()
 }
 init().catch(e=>{message(e.message,true);if(window.testMode)send({action:'complete',error:e.message})});

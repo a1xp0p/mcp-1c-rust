@@ -66,6 +66,8 @@ fn choose(owner: HWND, kind: &str) -> Result<Option<PathBuf>> {
         let (title, name) = match kind {
             "folder" => ("Выберите каталог", ""),
             "import" => ("Список баз JSON", ""),
+            "sarif" => ("Отчёт bsl-analyzer · SARIF", ""),
+            "junit" => ("Отчёт YAxUnit · JUnit XML", ""),
             "log" => ("Путь к журналу", "server.log"),
             "report" => ("Экспорт отобранных событий в новый файл", "events.json"),
             "bases" => ("Сохранить список баз", "bases.json"),
@@ -138,6 +140,9 @@ impl Editor {
         let text = |k: &str| m[k].as_str().unwrap_or("");
         match action {
             "installed" => Ok(crate::launcher::list()),
+            "manual" => Ok(
+                json!({"tools":include_str!("../../TOOLS.md"),"guide":include_str!("manual.txt")}),
+            ),
             "load" => {
                 let p = self.dir.join("editor.json");
                 let settings = if p.try_exists().map_err(|_| "Нет доступа к настройкам")?
@@ -150,7 +155,7 @@ impl Editor {
                     json!({"settings":settings,"exe":self.exe,"file":p,"version":env!("CARGO_PKG_VERSION"),"project":cfg!(feature="project"),"log":self.dir.join("server.log")}),
                 )
             }
-            "folder" | "log" => Ok(json!(choose(owner, action)?)),
+            "folder" | "log" | "sarif" | "junit" => Ok(json!(choose(owner, action)?)),
             "import" => {
                 let Some(file) = choose(owner, "import")? else {
                     return Ok(Value::Null);
@@ -208,7 +213,7 @@ impl Editor {
                     if cfg.bases.is_empty() {
                         return Err("Список баз пуст".into());
                     }
-                    pretty(&cfg.bases)?
+                    pretty(&cfg.export_bases()?)?
                 } else {
                     let original = if dest.exists() {
                         read(&dest)?
@@ -320,8 +325,9 @@ fn show(dir: PathBuf, test: bool) -> Result<()> {
         .replace(
             "/*SCRIPT*/",
             &format!(
-                "{}\n{}",
+                "{}\n{}\n{}",
                 include_str!("picker.js"),
+                include_str!("manual.js"),
                 include_str!("editor.js")
             ),
         );
@@ -455,6 +461,50 @@ mod tests {
         assert!(args.contains(&json!("--credential")));
         assert!(decode::<Base>(json!({"password":"not-a-real-password"})).is_err());
         assert!(plan.merge(json!({"mcpServers":"wrong"})).is_err());
+    }
+    #[test]
+    fn manual_covers_cli() {
+        let guide = include_str!("manual.txt");
+        let parser = include_str!("../cli.rs");
+        for flag in parser.split('"').filter(|s| {
+            s.starts_with('-') && s.chars().all(|c| c == '-' || c.is_ascii_alphabetic())
+        }) {
+            assert!(
+                guide.lines().any(|l| l
+                    .split('|')
+                    .next()
+                    .unwrap()
+                    .split([',', ' '])
+                    .any(|word| word == flag)),
+                "{flag}"
+            );
+        }
+    }
+    #[test]
+    fn report_paths_are_local_to_selected_dump() {
+        let tmp = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&tmp).unwrap();
+        let file = tmp.join("report.sarif");
+        fs::write(&file, b"{}").unwrap();
+        let mut data = json!({"name":"test","mode":"single","format":"standard","console":"normal","memory_dir":tmp,"bases":[{"name":"A","dump":"D:/Demo","memory_id":"fixed","sarif":file,"junit":file}]});
+        let generate = |v: Value| decode::<Settings>(v)?.plan(&tmp, Path::new("C:/mcp.exe"));
+        let one = generate(data.clone()).unwrap();
+        let args = one.preview["mcpServers"]["test"]["args"]
+            .as_array()
+            .unwrap();
+        for arg in ["--sarif", "--junit", "--memory-id", "fixed"] {
+            assert!(args.contains(&json!(arg)))
+        }
+        data["index_dir"] = json!("D:/Demo/Index");
+        assert!(generate(data.clone()).is_err());
+        data["index_dir"] = json!("D:/Index");
+        data["mode"] = json!("multi");
+        let many = generate(data).unwrap();
+        let rows: Value = serde_json::from_slice(&many.snapshot.unwrap().1).unwrap();
+        assert_eq!(rows[0]["memory_id"], "fixed");
+        assert!(rows[0].get("sarif").is_none() && rows[0].get("junit").is_none());
+        fs::remove_file(file).unwrap();
+        fs::remove_dir(tmp).unwrap();
     }
     #[test]
     fn snapshots_and_debug_options() {

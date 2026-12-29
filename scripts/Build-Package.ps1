@@ -16,7 +16,7 @@ try {
     $exe = Join-Path $metadata.target_directory 'release/mcp-1c-rust.exe'
     if ((& $exe --version) -ne "mcp-1c-rust $version") { throw 'Версия не совпала' }
     New-Item -ItemType Directory -Path "$dir/scripts" | Out-Null
-    Copy-Item -LiteralPath $exe,'LICENSE','README.md','TOOLS.md','CHANGELOG.md','PLAN.md','STATUS.md','V2.md','skills' -Recurse -Destination $dir
+    Copy-Item -LiteralPath $exe,'LICENSE','THIRD_PARTY_NOTICES.md','README.md','TOOLS.md','CHANGELOG.md','PLAN.md','STATUS.md','V2.md','skills' -Recurse -Destination $dir
     Copy-Item -LiteralPath 'scripts/Install-Skills.ps1','scripts/Invoke-Analysis.ps1','scripts/Invoke-YAxUnit.ps1' -Destination "$dir/scripts"
     $base = (Resolve-Path -LiteralPath $dir).Path
     Get-ChildItem -LiteralPath $dir -File -Recurse | Sort-Object FullName | ForEach-Object {

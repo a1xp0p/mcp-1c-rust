@@ -39,7 +39,11 @@ pub use dump::Dump;
 pub use http::Connection;
 use serde_json::{Value, json};
 /// Уведомление о лицензии для приложений, распространяющих библиотеку.
-pub const LICENSE: &str = include_str!("../LICENSE");
+pub const LICENSE: &str = concat!(
+    include_str!("../LICENSE"),
+    "\n",
+    include_str!("../THIRD_PARTY_NOTICES.md")
+);
 pub type Result<T> = std::result::Result<T, String>;
 
 #[derive(Default)]

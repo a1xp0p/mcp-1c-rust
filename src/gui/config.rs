@@ -22,6 +22,12 @@ pub(super) struct Settings {
     project: String,
     port: u16,
     epf_dump: String,
+    index_dir: String,
+    memory_dir: String,
+    memory_id: String,
+    memory_write: bool,
+    epf_sarif: String,
+    epf_junit: String,
 }
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
@@ -30,6 +36,12 @@ pub(super) struct Base {
     base: String,
     user: String,
     dump: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    memory_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    sarif: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    junit: String,
     password_env: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     credential: String,
@@ -45,6 +57,9 @@ impl Default for Base {
             base: String::new(),
             user: String::new(),
             dump: String::new(),
+            memory_id: String::new(),
+            sarif: String::new(),
+            junit: String::new(),
             password_env: String::new(),
             credential: String::new(),
             timeout: 30,
@@ -229,7 +244,39 @@ pub(super) struct Plan {
     pub name: String,
     pub snapshot: Option<(PathBuf, Vec<u8>)>,
 }
+fn attach_reports(args: &mut Vec<String>, sarif: &str, junit: &str) -> Result<()> {
+    for (flag, path) in [("--sarif", sarif), ("--junit", junit)] {
+        absolute(path)?;
+        if !path.is_empty() && !Path::new(path).is_file() {
+            return Err(format!("{flag} · Выберите существующий файл отчёта"));
+        }
+        pair(args, flag, path);
+    }
+    Ok(())
+}
+impl Base {
+    fn notes_key(&self) -> &str {
+        if self.memory_id.trim().is_empty() {
+            self.name.trim()
+        } else {
+            self.memory_id.trim()
+        }
+    }
+}
 impl Settings {
+    // Пути к отчётам относятся к одиночному запуску, CLI не принимает их в --bases.
+    pub fn export_bases(&self) -> Result<Vec<Base>> {
+        let mut keys = BTreeSet::new();
+        let mut rows = self.bases.clone();
+        for row in &mut rows {
+            if !keys.insert(row.notes_key().to_string()) {
+                return Err("Укажите уникальные ключи памяти для баз".into());
+            }
+            row.sarif.clear();
+            row.junit.clear();
+        }
+        Ok(rows)
+    }
     pub fn plan(&self, dir: &Path, exe: &Path) -> Result<Plan> {
         let mut args = vec!["--stdio".to_string()];
         if std::env::args_os().nth(1).is_some_and(|a| a == "--mcp-1c") {
@@ -271,7 +318,7 @@ impl Settings {
                     return Err("Для переменной пароля разрешите чтение окружения".into());
                 }
                 // Снимок неизменяемый. Экспорт для другого клиента не расширит доступ первого.
-                let bytes = serde_json::to_vec_pretty(&self.bases)
+                let bytes = serde_json::to_vec_pretty(&self.export_bases()?)
                     .map_err(|_| "Ошибка формирования списка баз")?;
                 let path = dir.join(format!(
                     "bases-{}.json",
@@ -300,14 +347,69 @@ impl Settings {
                     pair(&mut args, "--max-response-size", &b.max_mib.to_string());
                 }
                 pair(&mut args, "--dump", &b.dump);
+                if !b.dump.is_empty() {
+                    attach_reports(&mut args, &b.sarif, &b.junit)?
+                }
             }
             "reference" => {}
             "epf" => {
                 absolute(&self.epf_dump)?;
                 pair(&mut args, "--epf-port", &self.port.to_string());
                 pair(&mut args, "--dump", &self.epf_dump);
+                if !self.epf_dump.is_empty() {
+                    attach_reports(&mut args, &self.epf_sarif, &self.epf_junit)?
+                }
             }
             _ => return Err("Выберите режим работы".into()),
+        }
+        let dumps: Vec<&str> = match self.mode.as_str() {
+            "multi" => self.bases.iter().map(|b| b.dump.as_str()).collect(),
+            "single" => vec![&self.bases[self.active].dump],
+            "epf" => vec![&self.epf_dump],
+            _ => vec![],
+        };
+        if !self.index_dir.is_empty() && dumps.iter().any(|d| !d.is_empty()) {
+            absolute(&self.index_dir)?;
+            let dir = Path::new(&self.index_dir);
+            if dir.is_file() {
+                return Err("Для индекса выберите каталог".into());
+            }
+            let normalized = |p: &Path| {
+                p.canonicalize()
+                    .unwrap_or_else(|_| p.to_owned())
+                    .to_string_lossy()
+                    .trim_start_matches(r"\\?\")
+                    .replace('/', "\\")
+                    .to_lowercase()
+            };
+            for dump in dumps.into_iter().filter(|d| !d.is_empty()) {
+                if Path::new(&normalized(dir)).starts_with(normalized(Path::new(dump))) {
+                    return Err("Выберите каталог индекса вне выгрузок".into());
+                }
+            }
+            pair(&mut args, "--index-dir", &self.index_dir);
+        }
+        if !self.memory_dir.is_empty() {
+            absolute(&self.memory_dir)?;
+            let dir = Path::new(&self.memory_dir);
+            if dir.parent().is_none() || dir.is_file() || (!self.memory_write && !dir.is_dir()) {
+                return Err("Для чтения памяти выберите существующий отдельный каталог".into());
+            }
+            pair(&mut args, "--memory-dir", &self.memory_dir);
+            if self.mode != "multi" {
+                let key = if self.mode == "single" {
+                    self.bases[self.active].notes_key()
+                } else {
+                    self.memory_id.trim()
+                };
+                if key.is_empty() {
+                    return Err("Укажите ключ локальной памяти".into());
+                }
+                pair(&mut args, "--memory-id", key);
+            }
+            if self.memory_write {
+                args.push("--memory-write".into())
+            }
         }
         absolute(&self.project)?;
         if !cfg!(feature = "project") && !self.project.is_empty() {

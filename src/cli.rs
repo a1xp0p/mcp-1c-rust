@@ -128,6 +128,10 @@ pub fn run(skip: usize) -> Result<(), String> {
                 crate::help::help();
                 return Ok(());
             }
+            "--license" => {
+                println!("{}", crate::LICENSE);
+                return Ok(());
+            }
             "--version" => {
                 println!("mcp-1c-rust {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());

@@ -81,7 +81,7 @@ pub fn prepare(name: &str, a: &Value) -> Result<Value> {
             "ФоновыеЗадания"
         };
         code = format!(
-            "Задание = {manager}.НайтиПоУникальномуИдентификатору(Новый УникальныйИдентификатор(\"{}\"));\nЕсли Задание = Неопределено Тогда ВызватьИсключение \"Нет задания\"; КонецЕсли;\n",
+            "Задание = {manager}.НайтиПоУникальномуИдентификатору(Новый УникальныйИдентификатор(\"{}\"));\nЕсли Задание = Неопределено Тогда Сообщить(\"job_missing\"); Иначе\n",
             id(a)?
         );
     }
@@ -92,16 +92,40 @@ pub fn prepare(name: &str, a: &Value) -> Result<Value> {
             code=a["code"].as_str().unwrap_or_default().into();
             if code.trim().is_empty()||code.len()>65536{return Err("Код должен занимать от 1 до 65536 байт".into())}
         }
-        "job_cancel"=>code.push_str(r#"Если Задание.Состояние <> СостояниеФоновогоЗадания.Активно Тогда ВызватьИсключение "Задание не активно"; КонецЕсли;
+        "job_cancel"=>code.push_str(r#"Если Задание.Состояние <> СостояниеФоновогоЗадания.Активно Тогда
+Сообщить("job_inactive:" + Строка(Задание.Состояние));
+Иначе
 Задание.Отменить();
-Сообщить("cancel_requested");"#),
-        "job_run"=>code.push_str(r#"Если Не Задание.Использование Тогда ВызватьИсключение "Задание отключено"; КонецЕсли;
+Сообщить("cancel_requested");
+КонецЕсли;"#),
+        "job_run"=>code.push_str(r#"Если Не Задание.Использование Тогда Сообщить("job_disabled"); Иначе
 Запуск = РегламентныеЗаданияСлужебный.ВыполнитьРегламентноеЗаданиеВручную(Задание);
-Если Запуск.ЗапускВыполнен Тогда Сообщить(Запуск.ИдентификаторФоновогоЗадания); Иначе Сообщить("not_started"); КонецЕсли;"#),
+Если Запуск.ЗапускВыполнен Тогда Сообщить(Запуск.ИдентификаторФоновогоЗадания); Иначе Сообщить("not_started"); КонецЕсли;
+КонецЕсли;"#),
         "get_background_job"|"job_history"|"list_scheduled_jobs"|"list_background_jobs"=>{
             let source=match name{
                 "list_scheduled_jobs"=>"РегламентныеЗадания.ПолучитьРегламентныеЗадания()",
-                "job_history"=>"ФоновыеЗадания.ПолучитьФоновыеЗадания(Новый Структура(\"РегламентноеЗадание\", Задание))",
+                "job_history"=>{
+                    code.push_str(r#"История = Новый ТаблицаЗначений;
+История.Колонки.Добавить("Начало");
+История.Колонки.Добавить("Запуск");
+КлючЗадания = Строка(Задание.УникальныйИдентификатор);
+Для Каждого Фон Из ФоновыеЗадания.ПолучитьФоновыеЗадания(Новый Структура("РегламентноеЗадание", Задание)) Цикл
+    СтрокаИстории = История.Добавить();
+    СтрокаИстории.Начало = Фон.Начало;
+    СтрокаИстории.Запуск = Фон;
+КонецЦикла;
+Для Каждого Фон Из ФоновыеЗадания.ПолучитьФоновыеЗадания(Новый Структура("Ключ", КлючЗадания)) Цикл
+    Если Фон.РегламентноеЗадание = Неопределено И Фон.ИмяМетода = Задание.Метаданные.ИмяМетода Тогда
+        СтрокаИстории = История.Добавить();
+        СтрокаИстории.Начало = Фон.Начало;
+        СтрокаИстории.Запуск = Фон;
+    КонецЕсли;
+КонецЦикла;
+История.Сортировать("Начало Убыв");
+"#);
+                    "История.ВыгрузитьКолонку(\"Запуск\")"
+                },
                 "get_background_job"=>{code.push_str("Список = Новый Массив; Список.Добавить(Задание);\n");"Список"},
                 _=>"ФоновыеЗадания.ПолучитьФоновыеЗадания()"
             };
@@ -118,11 +142,30 @@ pub fn prepare(name: &str, a: &Value) -> Result<Value> {
         }
         _=>return Err("Неизвестная команда".into())
     }
+    if matches!(
+        name,
+        "job_run" | "job_cancel" | "job_history" | "get_background_job"
+    ) {
+        code.push_str("\nКонецЕсли;");
+    }
     Ok(json!({"code":code,"mode":mode,"timeout":timeout}))
 }
 pub fn response(name: &str, v: Value) -> Result<Value> {
     if v["error"] != "" || v.get("result").is_none() {
         return Err("Ошибка исполнения в 1С. Проверьте журнал и состояние перед повтором".into());
+    }
+    if name != "execute_bsl" {
+        let result = v["result"].as_str().unwrap_or_default();
+        match result {
+            "job_missing" => return Err("Задание не найдено или недоступно".into()),
+            "job_disabled" => return Err("Регламентное задание отключено".into()),
+            _ => {}
+        }
+        if let Some(state) = result.strip_prefix("job_inactive:") {
+            return Err(format!(
+                "Отмена невозможна. Текущее состояние задания — {state}"
+            ));
+        }
     }
     if matches!(name, "execute_bsl" | "job_run" | "job_cancel") {
         return Ok(v);
@@ -133,4 +176,38 @@ pub fn response(name: &str, v: Value) -> Result<Value> {
         return Err("Ожидался список заданий".into());
     }
     Ok(json!({"rows":rows}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn job_errors_leave_user_bsl_output_intact() {
+        for (tool, marker, message) in [
+            ("job_history", "job_missing", "не найдено"),
+            ("get_background_job", "job_missing", "не найдено"),
+            ("job_run", "job_disabled", "отключено"),
+            (
+                "job_cancel",
+                "job_inactive:Задание выполнено",
+                "Задание выполнено",
+            ),
+        ] {
+            let body = json!({"error":"","result":marker});
+            assert!(response(tool, body.clone()).unwrap_err().contains(message));
+            assert_eq!(response("execute_bsl", body.clone()).unwrap(), body);
+        }
+    }
+
+    #[test]
+    fn history_limits_merged_runs() {
+        let args = json!({"job_id":uuid::Uuid::new_v4().to_string(),"limit":1});
+        let body = prepare("job_history", &args).unwrap();
+        let code = body["code"].as_str().unwrap();
+        assert!(code.contains("Структура(\"РегламентноеЗадание\", Задание)"));
+        assert!(code.contains("Структура(\"Ключ\", КлючЗадания)"));
+        assert!(code.contains("Фон.РегламентноеЗадание = Неопределено И Фон.ИмяМетода"));
+        assert!(code.find("Сортировать").unwrap() < code.find("Количество() >= 1").unwrap());
+    }
 }

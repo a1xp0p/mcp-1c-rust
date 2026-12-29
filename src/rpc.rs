@@ -21,9 +21,20 @@ pub async fn handle(server: &Server, msg: Value) -> Option<Value> {
                     )
                 })
                 .unwrap_or("2025-11-25");
-            json!({"protocolVersion":version,"capabilities":{"tools":{},"prompts":{}},"serverInfo":{"name":"mcp-1c-rust","version":env!("CARGO_PKG_VERSION")}})
+            json!({"protocolVersion":version,"capabilities":{"tools":{},"prompts":{},"resources":{}},"instructions":skills::body(skills::ALL[0].1),"serverInfo":{"name":"mcp-1c-rust","version":env!("CARGO_PKG_VERSION")}})
         }
         "ping" => json!({}),
+        "resources/list" => json!({"resources":skills::list()}),
+        "resources/templates/list" => json!({"resourceTemplates":[]}),
+        "resources/read" => {
+            let Some(uri) = p["uri"].as_str() else {
+                return error(-32602, "Укажите uri");
+            };
+            match skills::read(uri) {
+                Some(resource) => resource,
+                None => return error(-32002, "Ресурс не найден"),
+            }
+        }
         "prompts/list" => json!({"prompts":prompts::list()}),
         "prompts/get" => match prompts::get(p) {
             Some(v) => v,

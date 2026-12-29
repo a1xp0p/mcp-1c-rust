@@ -359,7 +359,7 @@ fn ranking_and_method_scope() {
         )
         .await
         .unwrap();
-        assert_eq!(prompts["result"]["prompts"].as_array().unwrap().len(), 11);
+        assert_eq!(prompts["result"]["prompts"].as_array().unwrap().len(), 27);
     });
 }
 
@@ -1587,6 +1587,13 @@ fn compare_and_log_v2() {
     g.put(MODULE, "//changed");
     let rt = Runtime::new().unwrap();
     let call = |name: &str, a| rt.block_on(s.call(name, a)).unwrap();
+    let upgrade = call(
+        "compare_configurations",
+        json!({"base":"one","other":"two","query":"Catalog.B"}),
+    );
+    for key in ["base", "other"] {
+        assert_eq!(upgrade["impact"][key]["object"]["incoming"][0], "Catalog.A");
+    }
     assert_eq!(
         call(
             "compare_configurations",
@@ -1696,12 +1703,21 @@ fn configured_reports_v2() {
         .spawn()
         .unwrap();
     let mut input = child.stdin.take().unwrap();
+    writeln!(input,"{}",json!({"jsonrpc":"2.0","id":0,"method":"tools/call","params":{"name":"workflow_check","arguments":{"mode":"testing","details":true}}})).unwrap();
     for name in ["diagnostic_report", "test_report"] {
         writeln!(input,"{}",json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":{}}})).unwrap();
     }
     drop(input);
     let out = child.wait_with_output().unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
+    let response: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    let report: Value =
+        serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(report["reports"]["test_report"]["summary"]["failed"], 1);
+    assert_eq!(
+        report["reports"]["diagnostic_report"]["rows"][0]["rule"],
+        "Example"
+    );
     assert!(text.contains("Example") && text.contains("Fail"), "{text}");
 }
 
@@ -1798,4 +1814,117 @@ fn forms_and_extensions_v2() {
             .unwrap()
             > 0
     );
+}
+
+#[test]
+fn guides_and_prompts() {
+    let rt = Runtime::new().unwrap();
+    let s = Server::default();
+    let rpc = |method: &str, params: Value| {
+        rt.block_on(mcp_1c_rust::rpc::handle(
+            &s,
+            json!({"jsonrpc":"2.0","id":9,"method":method,"params":params}),
+        ))
+        .unwrap()
+    };
+    let init = rpc("initialize", json!({}));
+    assert!(init["result"]["capabilities"]["resources"].is_object());
+    assert!(
+        init["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("tools/list")
+    );
+    let list = rpc("resources/list", json!({}));
+    let items = list["result"]["resources"].as_array().unwrap();
+    assert_eq!(items.len(), 16);
+    for item in items {
+        let doc = rpc("resources/read", json!({"uri":item["uri"]}));
+        let body = doc["result"]["contents"][0]["text"].as_str().unwrap();
+        let prompt = rpc(
+            "prompts/get",
+            json!({"name":item["name"],"arguments":{"task":"Пример"}}),
+        );
+        let text = prompt["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap();
+        assert!(text.contains(body.lines().last().unwrap()) && text.contains("Пример"));
+    }
+    assert_eq!(
+        rpc("resources/read", json!({"uri":"file:///other"}))["error"]["code"],
+        -32002
+    );
+    assert_eq!(rpc("resources/read", json!({}))["error"]["code"], -32602);
+}
+
+#[test]
+fn xml_checks_and_patch() {
+    let rt = Runtime::new().unwrap();
+    let s = Server::default();
+    let call = |name: &str, a| rt.block_on(s.call(name, a));
+    for (kind, xml) in [
+        (
+            "form",
+            r#"<Form><Attributes><Attribute name="A" id="1"/><Attribute name="a" id="2"/></Attributes></Form>"#,
+        ),
+        (
+            "skd",
+            "<DataCompositionSchema><dataSet><name>A</name><field/></dataSet></DataCompositionSchema>",
+        ),
+        (
+            "role",
+            "<Rights><object><name>A</name><right><name>Edit</name><value>bad</value></right></object></Rights>",
+        ),
+        ("meta", "<MetaDataObject><Catalog/></MetaDataObject>"),
+        ("cfe", "<MetaDataObject><Configuration/></MetaDataObject>"),
+    ] {
+        let v = call("xml_validate", json!({"kind":kind,"content":xml})).unwrap();
+        assert_eq!(v["valid"], false, "{kind}");
+        assert_eq!(v["errors"][0]["line"], 1);
+    }
+    let mut args = json!({"kind":"skd","content":r#"<d:DataCompositionSchema xmlns:d="urn:x"><dataSet><name a=">"><![CDATA[Данные]]></name></dataSet></d:DataCompositionSchema>"#,"path":"DataCompositionSchema/dataSet/name","expected":"Данные","replacement":"А&<Б>"});
+    let v = call("xml_patch", args.clone()).unwrap();
+    assert_eq!(v["valid"], true);
+    assert!(
+        v["content"]
+            .as_str()
+            .unwrap()
+            .contains(r#"<name a=">">А&amp;&lt;Б&gt;</name>"#)
+    );
+    args["content"] = v["content"].clone();
+    assert!(call("xml_patch", args.clone()).is_err());
+    args["content"] = json!(
+        "<DataCompositionSchema><dataSet><name>Данные</name><name>Данные</name></dataSet></DataCompositionSchema>"
+    );
+    assert!(call("xml_patch", args).is_err());
+    assert!(call("xml_validate", json!({"kind":"role","content":"<Rights>"})).is_err());
+}
+
+#[test]
+fn offline_workflows() {
+    let f = Folder::new("workflows");
+    let s = demo_v2(&f);
+    let rt = Runtime::new().unwrap();
+    let call = |a| rt.block_on(s.call("workflow_check", a));
+    let perf =
+        call(json!({"mode":"performance","path":MODULE,"content":"00:01.123456-123,TLOCK,1,abc"}))
+            .unwrap();
+    assert_eq!(
+        perf["reports"]["analyze_log"]["rows"][0]["duration_total"],
+        123
+    );
+    assert!(perf["reports"]["extract_queries"]["rows"][0].is_object());
+    assert!(call(json!({"mode":"debug","path":MODULE,"query":"Шаг"})).unwrap()["reports"]["analyze_flow"].is_object());
+    assert_eq!(
+        call(json!({"mode":"impact","query":"Catalog.B"})).unwrap()["reports"]["impact_analysis"]["object"]
+            ["incoming"][0],
+        "Catalog.A"
+    );
+    for args in [
+        json!({"mode":"testing"}),
+        json!({"mode":"debug"}),
+        json!({"mode":"update_record"}),
+    ] {
+        assert!(call(args).is_err())
+    }
 }

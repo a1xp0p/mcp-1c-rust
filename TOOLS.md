@@ -1,4 +1,12 @@
-# Инструменты и шаблоны MCP · 2.0.0
+# Инструменты и шаблоны MCP · 2.3.0
+
+## Проверки и сценарии 2.3
+
+| Команда | Аргументы | Назначение |
+|---|---|---|
+| `xml_validate` | kind, content | Проверки структуры form, skd, role, meta или cfe в памяти |
+| `xml_patch` | kind, content, path, expected, replacement | Замена единственного совпадения текста по пути XML с повторной проверкой без записи |
+| `workflow_check` | mode, path?, query?, field?, extension?, content?, details?, limit? | Сводка для выгрузки. debug требует path и query метода, performance требует path, impact требует query объекта и поддерживает field. В testing нужен JUnit, при details=true также SARIF. content содержит фрагмент технологического журнала |
 
 [Настройка и примеры](README.md) · [Изменение данных](README.md#пример-безопасного-изменения)
 
@@ -43,7 +51,7 @@
 | `analysis_end` | session | Удалить результаты сессии |
 | `benchmark_query` | limit?, parameters?, query | Время одного чтения с учётом HTTP |
 | `compare_query_results` | limit?, other, parameters?, query | Сравнить две упорядоченные выборки в пределах limit |
-| `compare_configurations` | base, other, extension?, offset?, limit? | Сравнить две базы с выгрузками через --bases |
+| `compare_configurations` | base, other, query?, extension?, offset?, limit? | Сравнить две выгрузки через --bases. Для query возвращает impact.base и impact.other с результатом или ошибкой каждой стороны |
 
 ## BSL и формы
 
@@ -137,6 +145,8 @@
 | `help_add` | content, expected_source_sha256, language, manifest_path, mode | Создать русскую справку внешней обработки или отчёта. Только patch |
 
 ## Шаблоны для ИИ
+
+Кроме 11 шаблонов ниже доступны [16 навыков](SKILLS.md) с именами mcp-1c и mcp-1c-* и аргументом task. Эти же инструкции доступны через resources/list и resources/read.
 
 Клиент получает текст через prompts/get. Шаблон сам не выполняет запрос и не изменяет базу.
 

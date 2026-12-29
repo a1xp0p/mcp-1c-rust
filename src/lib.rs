@@ -32,6 +32,9 @@ mod records;
 mod reference;
 mod reports;
 mod sessions;
+mod skills;
+mod workflow;
+mod xml_tools;
 pub use records::is_mutation;
 pub mod rpc;
 mod search;
@@ -180,12 +183,27 @@ impl Server {
             add(n, d, f)
         }
         if dump {
+            add(
+                "workflow_check",
+                "Сводка XML без записи. debug (path и query метода), performance (path), impact (query объекта), testing (JUnit, details=true для SARIF). content — фрагмент техжурнала",
+                "mode path? query? field? extension? content? details? limit?",
+            );
             for &(n, d, f) in insights::LOCAL {
                 if n != "compare_configurations" {
                     add(n, d, f)
                 }
             }
         }
+        add(
+            "xml_validate",
+            "Статическая проверка XML 1С в памяти. kind: form, skd, role, cfe, meta",
+            "kind content",
+        );
+        add(
+            "xml_patch",
+            "Заменить текст одного листового элемента по полному пути локальных имён через / и точному expected. Возвращает XML без записи",
+            "kind content path expected replacement",
+        );
         add(
             "form_patterns",
             "Компоновка форм: document, catalog, list, processing, wizard, all",
@@ -461,6 +479,7 @@ impl Server {
                     .iter()
                     .any(|(k, v)| match k.as_str() {
                         "other" | "extension" => !v.is_string(),
+                        "query" => v.as_str().is_none_or(|q| q.trim().is_empty()),
                         "offset" => !v.is_u64(),
                         "limit" => !(1..=1000).contains(&v.as_u64().unwrap_or(0)),
                         _ => true,
@@ -469,7 +488,17 @@ impl Server {
                     return Err("Неверные параметры сравнения".into());
                 }
                 trace.source("XML");
-                return left.compare(right, &args);
+                let mut comparison = left.compare(right, &args)?;
+                if args.get("query").is_some() {
+                    let mut focus = args.clone();
+                    focus.as_object_mut().unwrap().remove("other");
+                    for (source, dump) in [("base", left), ("other", right)] {
+                        comparison["impact"][source] = dump
+                            .call("impact_analysis", &focus)
+                            .unwrap_or_else(|error| json!({"error":error}));
+                    }
+                }
+                return Ok(comparison);
             }
             return Box::pin(selected.execute(name, args, trace)).await;
         }
@@ -516,6 +545,16 @@ impl Server {
                 return Err("Неизвестный параметр или неверный тип".into());
             }
         }
+        if name == "workflow_check" {
+            let mut reports = json!({});
+            for (step, params) in workflow::plan(&args)? {
+                let result = Box::pin(self.execute(step, params, trace))
+                    .await
+                    .map_err(|e| format!("{step}: {e}"))?;
+                reports[step] = result;
+            }
+            return Ok(json!({"mode":args["mode"],"reports":reports}));
+        }
         if name.starts_with("analysis_") {
             trace.source("XML");
             let sessions = &self.dump.as_ref().ok_or("Нет выгрузки")?.4;
@@ -539,6 +578,10 @@ impl Server {
                 rows.push(json!({"name":tool,"result":value}))
             }
             return sessions.append(&args, rows, size);
+        }
+        if matches!(name, "xml_validate" | "xml_patch") {
+            trace.source("XML");
+            return xml_tools::call(name, &args);
         }
         if name == "analyze_query" {
             trace.source("BSL");

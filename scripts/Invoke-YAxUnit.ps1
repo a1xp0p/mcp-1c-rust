@@ -4,7 +4,9 @@ param(
     [Parameter(Mandatory)][string]$Platform,
     [Parameter(Mandatory)][string]$TestBase,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [ValidateRange(1,1440)][int]$TimeoutMinutes=30
+    [ValidateRange(1,1440)][int]$TimeoutMinutes=30,
+    [switch]$CheckReport,
+    [switch]$FailOnSkipped
 )
 $ErrorActionPreference = 'Stop'
 $exe = (Get-Item -LiteralPath $Platform).FullName
@@ -28,3 +30,6 @@ if (!$process.WaitForExit($TimeoutMinutes * 60000)) { throw "Превышено 
 if (!(Test-Path -LiteralPath $report -PathType Leaf)) { throw 'Нет отчёта JUnit' }
 $report
 if ($process.ExitCode -ne 0 -or (Get-Content -Raw -LiteralPath $exitFile).Trim() -ne '0') { throw 'Проверьте ошибки в отчёте YAxUnit' }
+if ($CheckReport -or $FailOnSkipped) {
+    & "$PSScriptRoot/Test-Reports.ps1" -JUnit $report -FailOnSkipped:$FailOnSkipped
+}

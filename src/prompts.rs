@@ -66,11 +66,21 @@ pub fn list() -> Vec<Value> {
             .collect();
         json!({"name":name,"description":description,"arguments":arguments})
     })
+    .chain(skills::list().into_iter().map(|s| {
+        json!({
+            "name":s["name"],"description":s["description"],
+            "arguments":[{"name":"task","required":true}]
+        })
+    }))
     .collect()
 }
 pub fn get(p: &Value) -> Option<Value> {
     let prompt = list().into_iter().find(|x| x["name"] == p["name"])?;
     let mut text = prompt["description"].as_str()?.to_owned();
+    if let Some((_, guide)) = skills::ALL.iter().find(|(name, _)| prompt["name"] == *name) {
+        text.push_str("\n\n");
+        text.push_str(skills::body(guide));
+    }
     for arg in prompt["arguments"].as_array()? {
         let name = arg["name"].as_str()?;
         let value = p["arguments"][name].as_str()?.trim();

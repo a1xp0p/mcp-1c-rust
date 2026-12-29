@@ -134,7 +134,7 @@ pub const LOCAL: &[(&str, &str, &str)] = &[
     (
         "compare_configurations",
         "Сравнение выгрузок двух настроенных баз по метаданным и BSL",
-        "other extension? offset? limit?",
+        "other query? extension? offset? limit?",
     ),
     (
         "compare_extensions",

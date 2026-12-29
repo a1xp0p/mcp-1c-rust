@@ -88,7 +88,7 @@ impl Server {
             let mut catalog = server.tools();
             if server.dump.is_some() && self.bases.values().filter(|s| s.dump.is_some()).count() > 1
             {
-                catalog.push(json!({"name":"compare_configurations","description":"Сравнить две выгрузки по именам подключений","inputSchema":{"type":"object","properties":{"other":{"type":"string"},"extension":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":1000}},"required":["other"],"additionalProperties":false}}))
+                catalog.push(json!({"name":"compare_configurations","description":"Сравнить две выгрузки. query добавляет анализ влияния объекта в каждой версии","inputSchema":{"type":"object","properties":{"other":{"type":"string"},"query":{"type":"string","minLength":1},"extension":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":1000}},"required":["other"],"additionalProperties":false}}))
             }
             for mut t in catalog {
                 let name = t["name"].as_str().unwrap().to_owned();

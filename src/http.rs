@@ -69,6 +69,8 @@ impl Connection {
     ) -> Result<Value> {
         trace.source(if self.bridge.is_some() { "EPF" } else { "HTTP" });
         let (route, post) = match name {
+            "service_version" => ("version", false),
+            "live_extensions" => ("extensions", false),
             "get_configuration_info" => ("configuration", false),
             "get_metadata_tree" => ("metadata", false),
             "get_object_structure" => ("object", false),
@@ -82,6 +84,22 @@ impl Connection {
                     return Err("Пакетам нужен HTTP-сервис с query-package".into());
                 }
                 queries::prepare(a)?;
+                if a.get("run_id").is_some() {
+                    // Проверяем версию отдельным GET до единственной отправки POST.
+                    let version =
+                        Box::pin(self.call("service_version", &mut json!({}), trace)).await?;
+                    let release = version["version"]
+                        .as_str()
+                        .unwrap_or("")
+                        .split('.')
+                        .take(2)
+                        .map(str::parse::<u32>)
+                        .collect::<std::result::Result<Vec<_>, _>>()
+                        .map_err(|_| "Неизвестная версия HTTP-сервиса")?;
+                    if release.as_slice() < [0, 11].as_slice() {
+                        return Err("Нет подтверждения query_package/1. Требуется совместимый сервис 0.11+ или явный protocol=legacy для локального обработчика".into());
+                    }
+                }
                 ("query-package", true)
             }
             "execute_query" => {
@@ -172,7 +190,10 @@ impl Connection {
             return query::checked(b.exchange(route, u.path(), post, a).await?, dates);
         }
         let mut r = if post {
-            self.client.post(u).json(a)
+            self.client
+                .post(u)
+                .json(a)
+                .header("Content-Type", "application/json; charset=utf-8")
         } else {
             self.client.get(u)
         };
@@ -222,7 +243,13 @@ impl Connection {
         let v: Value =
             serde_json::from_slice(bytes.strip_prefix(&[239, 187, 191]).unwrap_or(&bytes))
                 .map_err(|_| "Ожидался JSON от 1С")?;
+        if name == "live_extensions" {
+            return live::inspect(&v, a);
+        }
         trace.payload("http_response", &v);
+        if name == "query_package" && a.get("run_id").is_some() {
+            return queries::response(v, a);
+        }
         if !v.is_object() || !v["error"].is_null() {
             return Err("Сервис 1С отклонил запрос или вернул неверный формат".into());
         }

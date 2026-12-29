@@ -838,6 +838,14 @@ fn index_rights_and_report() {
         json!({"role":"чтение","query":"Документ.Заказ"}),
     );
     assert_eq!(rights["total"], 2);
+    assert_eq!(rights["has_explicit_entries"], true);
+    let absent = call(
+        "role_rights",
+        json!({"role":"чтение","query":"Документ.Другой"}),
+    );
+    assert_eq!(absent["has_explicit_entries"], false);
+    assert_eq!(absent["effective_access"], "not_evaluated");
+    assert_eq!(absent["defaults_by_role"], rights["defaults_by_role"]);
     assert_eq!(rights["rows"][0]["rls"][0]["condition"], "Где Код < 10");
     assert_eq!(rights["rows"][1]["value"], "false");
     assert_eq!(
@@ -961,6 +969,13 @@ fn offline_aliases_and_temp() {
     );
     assert_eq!(v["diagnostics"].as_array().unwrap().len(), 1);
     assert_eq!(v["diagnostics"][0]["unknown_field"], "ошибка");
+    // Повтор псевдонима во вложенной выборке не связывает два разных источника.
+    let nested = validate(
+        "ВЫБРАТЬ Т.Артикул ИЗ (ВЫБРАТЬ Т.Код КАК Артикул ИЗ Справочник.Товар КАК Т) КАК Т ГДЕ Т.Артикул = &Код",
+    );
+    assert_eq!(nested["diagnostics"], json!([]));
+    let bad = validate("ВЫБРАТЬ Т.Код ИЗ Справочник.Товар КАК Т ГДЕ Неизвестно = 1");
+    assert_eq!(bad["diagnostics"][0]["unknown_field"], "неизвестно");
     assert_eq!(
         validate("ВЫБРАТЬ О.СуммаОстаток ИЗ РегистрНакопления.Ост.Остатки(&Д, ) КАК О")["diagnostics"],
         json!([])
@@ -1017,7 +1032,7 @@ fn package_http_and_legacy() {
     };
     let rt = Runtime::new().unwrap();
     let call = |a| rt.block_on(server.call("query_package", a));
-    let data = json!({"query":"SELECT 4 AS X INTO Temp; SELECT X FROM Temp; SELECT 5","parameters":{"D":{"type":"date","value":"2024-02-29"}},"result_indices":[1,0]});
+    let data = json!({"protocol":"legacy","query":"SELECT 4 AS X INTO Temp; SELECT X FROM Temp; SELECT 5","parameters":{"D":{"type":"date","value":"2024-02-29"}},"result_indices":[1,0]});
     assert_eq!(call(data.clone()).unwrap()["results"][0]["rows"][0][0], 5);
     assert!(call(data).unwrap_err().contains("query-package"));
     thread.join().unwrap();
@@ -1127,4 +1142,120 @@ fn external_copy_on_edit() {
         )
         .is_err()
     );
+}
+
+/// Каждый вызов поднимает новый процесс. Так тест обнаружит зависимость от кэша
+/// и потерю привязки заметок после изменения отображаемого имени базы.
+#[test]
+fn stdio_memory_restart_and_rename() {
+    let dir = Folder::new("restart");
+    let run = |name: &str, key: &str, write: bool, tool: &str, mut args: Value| {
+        dir.put(
+            "bases.json",
+            &json!([{"name":name,"memory_id":key,"base":"http://127.0.0.1:1"}]).to_string(),
+        );
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mcp-1c-rust"));
+        cmd.args(["--no-mcp-env", "--stdio", "--bases"])
+            .arg(dir.0.join("bases.json"))
+            .arg("--memory-dir")
+            .arg(&dir.0);
+        if write {
+            cmd.arg("--memory-write");
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        args["base"] = json!(name);
+        writeln!(child.stdin.take().unwrap(),"{}",json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"arguments":args}})).unwrap();
+        let data = child.wait_with_output().unwrap();
+        assert!(data.status.success());
+        let v: Value = serde_json::from_slice(&data.stdout).unwrap();
+        if v["result"]["isError"] == true || v.get("error").is_some() {
+            return Value::Null;
+        }
+        serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let note = json!({"scope":"notes","title":"Тест","text":"Описание"});
+    let id = run("А", "a", true, "memory_add", note.clone())["id"].clone();
+    assert!(id.is_string());
+    assert!(
+        run(
+            "А",
+            "a",
+            true,
+            "memory_add",
+            json!({"scope":"templates","kind":"query","title":"Тест","text":"SELECT 1"})
+        )["id"]
+            .is_string()
+    );
+    assert!(run("Б", "a", false, "memory_add", note).is_null());
+    for (key, scope, total) in [("a", "notes", 1), ("b", "notes", 0), ("b", "templates", 1)] {
+        assert_eq!(
+            run("Б", key, false, "memory_search", json!({"scope":scope}))["total"],
+            total
+        );
+    }
+    run(
+        "Б",
+        "a",
+        true,
+        "memory_remove",
+        json!({"scope":"notes","id":id}),
+    );
+    assert_eq!(
+        run("Б", "a", false, "memory_search", json!({"scope":"notes"}))["total"],
+        0
+    );
+}
+
+/// Версия определяется до POST. После истечения срока ожидания второй запрос
+/// недопустим, поскольку платформа могла уже создать временные таблицы.
+#[test]
+fn native_package_timeout_no_retry() {
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", socket.local_addr().unwrap());
+    let peer = std::thread::spawn(move || {
+        for prefix in ["GET /version ", "POST /query-package "] {
+            let (mut stream, _) = socket.accept().unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut headers).unwrap() > 0);
+            }
+            assert!(headers.starts_with(prefix));
+            if prefix.starts_with("GET") {
+                let body = r#"{"version":"0.11.0"}"#;
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            } else {
+                assert!(
+                    headers
+                        .to_lowercase()
+                        .contains("application/json; charset=utf-8")
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1300));
+            }
+        }
+        socket.set_nonblocking(true).unwrap();
+        assert_eq!(
+            socket.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    });
+    let server = Server {
+        online: Some(Connection::new(&url, String::new(), String::new()).unwrap()),
+        ..Default::default()
+    };
+    let e = Runtime::new()
+        .unwrap()
+        .block_on(server.call("query_package", json!({"query":"SELECT 1","timeout":1})))
+        .unwrap_err();
+    assert!(e.contains("таймаут"), "{e}");
+    peer.join().unwrap();
 }

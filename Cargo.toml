@@ -1,6 +1,6 @@
 [package]
 name = "mcp-1c-rust"
-version = "0.10.0"
+version = "0.10.3"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/a1xp0p/mcp-1c-rust"
@@ -8,6 +8,8 @@ description = "MCP server and embedded Rust tools for 1C HTTP, local EPF and XML
 publish = false
 
 [dependencies]
+base64 = "0.23"
+flate2 = "1"
 zip = {version="9", default-features=false, features=["deflate-flate2-zlib-rs"]}
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 reqwest = {version="0.13", default-features=false, features=["native-tls","json"]}

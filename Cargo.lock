@@ -1332,9 +1332,11 @@ dependencies = [
 
 [[package]]
 name = "mcp-1c-rust"
-version = "0.10.0"
+version = "0.10.3"
 dependencies = [
+ "base64",
  "encoding_rs",
+ "flate2",
  "httparse",
  "image",
  "keyring",

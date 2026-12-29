@@ -1,6 +1,11 @@
 use super::*;
 // Сопоставление видов используется одинаково при HTTP-запросе и при чтении XML.
 const TYPES: &[&str] = &[
+    "Role Roles Роль Роли",
+    "CommonCommand CommonCommands ОбщаяКоманда ОбщиеКоманды",
+    "CommonPicture CommonPictures ОбщаяКартинка ОбщиеКартинки",
+    "SessionParameter SessionParameters ПараметрСеанса ПараметрыСеанса",
+    "Language Languages Язык Языки",
     "Catalog Catalogs Справочник Справочники",
     "HTTPService HTTPServices HTTPСервис HTTPСервисы",
     "WebService WebServices WebСервис WebСервисы",

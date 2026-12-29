@@ -48,7 +48,7 @@ pub fn describe(doc: &Document, form: &str) -> Result<Value> {
     if !root.has_tag_name("Form") {
         return Err("Ожидался XML управляемой формы".into());
     }
-    let mut out = json!({"form":form,"properties":props(root),"elements":[],"attributes":[],"parameters":[],"commands":[],"events":[],"dynamic_lists":[]});
+    let mut out = json!({"form":form,"properties":props(root),"elements":[],"service_elements":[],"attributes":[],"parameters":[],"commands":[],"events":[],"dynamic_lists":[]});
     for n in root.descendants().filter(Node::is_element) {
         let tag = n.tag_name().name();
         let parent = owner(n);
@@ -71,6 +71,13 @@ pub fn describe(doc: &Document, form: &str) -> Result<Value> {
             "Attribute" | "Column" => "attributes",
             "Parameter" => "parameters",
             "Command" => "commands",
+            // Платформа создаёт эти вспомогательные узлы автоматически.
+            "AutoCommandBar"
+            | "ExtendedTooltip"
+            | "ContextMenu"
+            | "SearchStringAddition"
+            | "SearchControlAddition"
+            | "ViewStatusAddition" => "service_elements",
             _ => "elements",
         };
         let mut item = json!({"kind":tag,"name":name,"id":n.attribute("id"),"parent":parent,"properties":props(n),"types":types(n)});

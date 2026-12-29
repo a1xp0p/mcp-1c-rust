@@ -154,6 +154,13 @@ impl Graph {
         let (owner, name) = q.rsplit_once('.').unwrap_or(("", &q));
         let describe =
             |m: &Method| json!({"path":m.path,"line":m.line,"method":m.name,"extension":m.scope});
+        // Вызов без квалификатора сначала разрешается в текущем модуле.
+        let locals: BTreeSet<_> = self
+            .methods
+            .iter()
+            .filter(|m| m.name == name)
+            .map(|m| m.path.as_str())
+            .collect();
         let mut rows = vec![];
         let mut total = 0;
         for m in &self.methods {
@@ -185,7 +192,10 @@ impl Graph {
                         continue;
                     }
                     let local = prefix.is_empty() && m.path == other.path;
-                    if !local && prefix.is_empty() && !m.owner.is_empty() {
+                    if !local
+                        && prefix.is_empty()
+                        && (!m.owner.is_empty() || locals.contains(other.path.as_str()))
+                    {
                         continue;
                     }
                     incoming.push(json!({"caller":describe(other),"line":line,"recursive":std::ptr::eq(other,m),"uncertain":!local && (prefix.is_empty()||other.scope!=m.scope)}))

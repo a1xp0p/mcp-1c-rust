@@ -450,6 +450,7 @@ impl Index {
                 let limit = a["limit"].as_u64().unwrap_or(50) as usize;
                 let mut total = 0;
                 let mut rows = vec![];
+                let mut defaults = json!({});
                 for (owner, role, part) in &self.rights {
                     if owner != scope
                         || a["role"]
@@ -459,6 +460,9 @@ impl Index {
                         continue;
                     }
                     for row in part["rights"].as_array().unwrap() {
+                        if let Some(d) = row.get("defaults") {
+                            defaults[role] = d.clone();
+                        }
                         if !q.is_empty() {
                             let obj = key(s(&row["object"]));
                             if obj != q && !obj.starts_with(&(q.clone() + ".")) {
@@ -474,7 +478,9 @@ impl Index {
                         rows.push(v);
                     }
                 }
-                return Ok(json!({"offset":offset,"total":total,"rows":rows}));
+                return Ok(
+                    json!({"offset":offset,"total":total,"rows":rows,"defaults_by_role":defaults,"has_explicit_entries":if q.is_empty(){Value::Null}else{json!(total>0)},"effective_access":"not_evaluated"}),
+                );
             }
             _ => {}
         }

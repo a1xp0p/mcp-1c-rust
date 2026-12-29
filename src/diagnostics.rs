@@ -351,7 +351,7 @@ impl<'a> Trace<'a> {
             bodies: s.bodies
                 && !tool.starts_with("memory_")
                 && !tool.starts_with("external_")
-                && !matches!(tool, "query_package" | "check_bsl"),
+                && !matches!(tool, "query_package" | "check_bsl" | "live_extensions"),
             pass,
             record: Value::Null,
         };

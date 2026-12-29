@@ -396,8 +396,37 @@ pub fn external(args: &[String]) -> Result<()> {
             .arg(src);
     }
     fs::create_dir(&out).map_err(|_| "Нужен новый каталог результата")?;
-    if !cmd.status().is_ok_and(|s| s.success()) {
-        return Err("Конфигуратор не завершил операцию. Проверьте лицензию, права и файлы".into());
+    // Сырые сообщения могут содержать пути, тексты модулей и данные входа.
+    // Оставляем в каталоге результата только причину из закрытого списка и код выхода.
+    let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir(&path).map_err(|_| "Не удалось создать каталог журнала")?;
+    let work = Work(path);
+    let log = work.0.join("result.log");
+    let status = cmd
+        .arg("/Out")
+        .arg(&log)
+        .status()
+        .map_err(|_| "Не удалось запустить Конфигуратор")?;
+    if !status.success() {
+        let detail = read(&log).unwrap_or_default().to_lowercase();
+        let reason = [
+            ("лиценз", "лицензия"),
+            ("license", "лицензия"),
+            ("аутентификац", "вход в базу"),
+            ("прав доступа", "права доступа"),
+            ("занят", "база занята"),
+            ("блокиров", "блокировка"),
+            ("xml", "ошибка XML"),
+            ("формат", "формат файла"),
+            ("не найден", "не найден файл или объект"),
+        ]
+        .into_iter()
+        .find(|(key, _)| detail.contains(key))
+        .map(|(_, reason)| reason)
+        .unwrap_or("причина не распознана");
+        let message = format!("Конфигуратор ({status}) — {reason}");
+        let _ = fs::write(out.join("diagnostic.txt"), &message);
+        return Err(message);
     }
     if build && !target.metadata().is_ok_and(|m| m.len() > 0)
         || !build

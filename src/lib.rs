@@ -17,6 +17,7 @@ mod http;
 mod index;
 #[cfg(all(windows, feature = "gui"))]
 pub mod launcher;
+mod live;
 pub mod memory;
 mod metadata;
 mod platform;
@@ -79,7 +80,9 @@ impl Server {
                     }
                     "timeout" => json!({"type":"integer","minimum":1,"maximum":120}),
                     "row_limit" | "limit" => json!({"type":"integer","minimum":1,"maximum":1000}),
-                    "include_references" | "cross_branch_only" => json!({"type":"boolean"}),
+                    "details" | "include_references" | "cross_branch_only" => {
+                        json!({"type":"boolean"})
+                    }
                     "subsystem_content_limit"
                     | "predefined_limit"
                     | "exchange_content_limit"
@@ -176,7 +179,7 @@ impl Server {
             add(
                 "analyze_subsystems",
                 "Состав подсистем. action: containing, intersections или orphans",
-                "action object? object_type? cross_branch_only?",
+                "action object? object_type? cross_branch_only? scope? details?",
             );
         }
         if dump {
@@ -188,9 +191,14 @@ impl Server {
         }
         if online {
             add(
+                "live_extensions",
+                "Установленные CFE и их модули из HTTP. Для поиска укажите query, для чтения — extension_module из списка.",
+                "extension? extension_module? query? offset? limit?",
+            );
+            add(
                 "query_package",
-                "Пакет SELECT через обновлённый HTTP-сервис. Индексы таблиц с нуля, parameters — объект типизированных значений",
-                "query parameters? result_indices? row_limit? timeout?",
+                "query_package/1: возрастающие индексы операторов с нуля, parameters — объект типизированных значений. protocol=legacy только для локального CFE 0.10.0",
+                "query parameters? result_indices? row_limit? timeout? protocol?",
             );
             add(
                 "get_storage_structure",
@@ -412,7 +420,15 @@ impl Server {
                 json!({"configuration":config,"http":self.online.is_some(),"dump":self.dump.is_some()}),
             );
         }
-        let local = args.get("extension").is_some()
+        let scope = args["scope"].as_str().unwrap_or("auto");
+        if !matches!(scope, "auto" | "base" | "live") {
+            return Err("Допустимы scope auto, base или live".into());
+        }
+        if scope == "live" && (self.online.is_none() || args.get("extension").is_some()) {
+            return Err("Для live нужно подключение без фильтра XML".into());
+        }
+        let local = scope == "base"
+            || args.get("extension").is_some() && name != "live_extensions"
             || name == "list_extensions"
             || name == "method_calls"
             || name == "validate_query_offline"
@@ -449,7 +465,16 @@ impl Server {
             }
             "get_form_structure" => metadata::section(value, &args),
             "get_metadata_tree" => tree(value, args["filter"].as_str().unwrap_or("")),
-            "analyze_subsystems" => subsystems(&value, &args),
+            "analyze_subsystems" => {
+                let items = subsystems(&value, &args)?;
+                if args["details"] == true || args.get("scope").is_some() {
+                    let http = self.online.is_some() && !local;
+                    return Ok(
+                        json!({"source":if http{"live"}else{"xml"},"scope":if http{"with_extensions"}else if args.get("extension").is_some(){"extension"}else{"base"},"items":items}),
+                    );
+                }
+                Ok(items)
+            }
             _ => Ok(value),
         }
     }
@@ -480,6 +505,13 @@ fn tree(mut v: Value, filter: &str) -> Result<Value> {
 // Сопоставляем полные имена, чтобы одноимённые документы и справочники не смешивались.
 fn subsystems(v: &Value, args: &Value) -> Result<Value> {
     use std::collections::BTreeMap;
+    // Сервис выдаёт русские имена, выгрузка — английские. Сравнение всегда по техническому виду.
+    fn canonical(x: &str) -> String {
+        x.split_once('.').map_or_else(
+            || x.to_owned(),
+            |(k, n)| format!("{}.{n}", metadata::kind(k)),
+        )
+    }
     fn walk(v: &Value, index: &mut BTreeMap<String, Vec<String>>) {
         for s in v["subsystems"].as_array().into_iter().flatten() {
             for x in s["content"]
@@ -488,12 +520,15 @@ fn subsystems(v: &Value, args: &Value) -> Result<Value> {
                 .flatten()
                 .filter_map(Value::as_str)
             {
-                index.entry(x.into()).or_default().push(
+                index.entry(canonical(x)).or_default().push(
                     s["fullName"]
                         .as_str()
                         .or(s["name"].as_str())
                         .unwrap_or_default()
-                        .into(),
+                        .trim_start_matches("Подсистема.")
+                        .trim_start_matches("Subsystem.")
+                        .replace(".Подсистема.", ".")
+                        .replace(".Subsystem.", "."),
                 )
             }
             walk(s, index)
@@ -506,7 +541,7 @@ fn subsystems(v: &Value, args: &Value) -> Result<Value> {
         .flatten()
         .filter_map(Value::as_str)
     {
-        index.insert(x.to_owned(), vec![]);
+        index.insert(canonical(x), vec![]);
     }
     walk(v, &mut index);
     let kind = args["object_type"].as_str().unwrap_or("");
@@ -518,7 +553,14 @@ fn subsystems(v: &Value, args: &Value) -> Result<Value> {
                 .unwrap_or_default()
         )),
         Some("orphans") => {
-            index.retain(|_, a| a.is_empty());
+            // В сопоставимом составе исключаем сами контейнеры и языки.
+            // Явный фильтр вида оставляет возможность исследовать их отдельно.
+            index.retain(|key, a| {
+                a.is_empty()
+                    && (args["scope"] != "base"
+                        || !kind.is_empty()
+                        || !(key.starts_with("Subsystem.") || key.starts_with("Language.")))
+            });
             Ok(json!(index.keys().collect::<Vec<_>>()))
         }
         Some("intersections") => {
@@ -527,7 +569,13 @@ fn subsystems(v: &Value, args: &Value) -> Result<Value> {
                     return a.len() > 1;
                 }
                 a.iter()
-                    .filter_map(|s| s.strip_prefix("Subsystem.").unwrap_or(s).split('.').next())
+                    .filter_map(|s| {
+                        s.strip_prefix("Subsystem.")
+                            .or_else(|| s.strip_prefix("Подсистема."))
+                            .unwrap_or(s)
+                            .split('.')
+                            .next()
+                    })
                     .collect::<std::collections::BTreeSet<_>>()
                     .len()
                     > 1

@@ -105,8 +105,7 @@ impl Server {
                     }
                     "timeout" => json!({"type":"integer","minimum":1,"maximum":120}),
                     "row_limit" | "limit" => json!({"type":"integer","minimum":1,"maximum":1000}),
-                    "confirm" | "permanent" | "details" | "include_references"
-                    | "cross_branch_only" => {
+                    "confirm" | "details" | "include_references" | "cross_branch_only" => {
                         json!({"type":"boolean"})
                     }
                     "subsystem_content_limit"
@@ -253,8 +252,8 @@ impl Server {
                 );
                 add(
                     "delete_record",
-                    "Пометить объект на удаление. permanent=true окончательно удаляет уже помеченный объект после контроля ссылок. Только по явному поручению, confirm=true.",
-                    "object_type object_name uuid expected_version permanent? confirm",
+                    "Пометить объект на удаление. Объект останется в базе. Физическое удаление недоступно. Только по явному поручению, confirm=true.",
+                    "object_type object_name uuid expected_version confirm",
                 );
             }
             add(

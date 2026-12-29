@@ -23,7 +23,7 @@ async function pickOneC(load,install,add){
  <div class="bases"></div>
  <div class="line"><button class="primary">Добавить выбранные</button><small>Укажите адрес сервиса /hs/mcp-1c или каталог выгрузки XML. Доступ к данным потребует отдельной настройки.</small></div>
  <details><summary style="cursor:pointer">Установка расширения MCP_HTTPService</summary>
- <small>Только для файловых и серверных баз. Создайте резервную копию. Для установки нужен MCP_HTTPService.cfe 0.10.5 рядом с EXE. Он заменит одноимённое расширение. Не устанавливайте поверх сервиса 0.11 или новее. После установки опубликуйте HTTP-сервис.</small>
+ <small>Только для файловых и серверных баз. Создайте резервную копию. Для установки нужен MCP_HTTPService.cfe 1.0.0 рядом с EXE. Он заменит одноимённое расширение. Не устанавливайте поверх сервиса 0.11 или новее. После установки опубликуйте HTTP-сервис.</small>
  <select aria-label="Конфигуратор"></select>
  <div class="line"><input placeholder="Администратор 1С" autocomplete="off"><input type="password" placeholder="Пароль 1С" autocomplete="new-password"></div>
  <small>Общие реквизиты для выбранных баз. Пароль не сохраняется, но виден в командной строке Конфигуратора.</small>

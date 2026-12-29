@@ -1287,6 +1287,21 @@ fn record_access_is_per_connection() {
         )
         .is_err()
     );
+    // Старый запрос должен завершаться до обращения к HTTP, даже для full.
+    let delete = tools.iter().find(|t| t["name"] == "delete_record").unwrap();
+    assert!(
+        delete["inputSchema"]["properties"]
+            .get("permanent")
+            .is_none()
+    );
+    for key in ["permanent", "Permanent"] {
+        let args = json!({"base":"writer","object_type":"Catalog","object_name":"Demo","uuid":"c84cce47-3dc1-4572-9dc8-152e157b2902","expected_version":"v1","confirm":true,(key):true});
+        assert!(
+            rt.block_on(server.call("delete_record", args))
+                .unwrap_err()
+                .contains("Неизвестный параметр")
+        );
+    }
     let mut args = json!({"base":"writer","object_type":"Catalog","object_name":"Demo","values":{"Наименование":"Тест"},"confirm":false});
     let bad = rt
         .block_on(server.call("create_record", args.clone()))
@@ -1303,7 +1318,13 @@ fn record_access_is_per_connection() {
 
 #[test]
 fn record_write_checks_service_before_post() {
-    for authorized in [false, true] {
+    for (authorized, op, marked, deleted) in [
+        (false, "create_record", false, false),
+        (true, "create_record", false, false),
+        (true, "delete_record", true, false),
+        (true, "delete_record", false, false),
+        (true, "delete_record", true, true),
+    ] {
         let socket = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", socket.local_addr().unwrap());
         let peer = std::thread::spawn(move || {
@@ -1316,16 +1337,17 @@ fn record_write_checks_service_before_post() {
                 }
                 assert!(headers.starts_with(route));
                 let body=if route.starts_with("GET"){
-                    json!({"version":"0.10.5","record_protocol":"mcp-1c-rust/records-1","can_write":authorized})
+                    json!({"version":"1.0.0","record_protocol":"mcp-1c-rust/records-1","can_write":authorized})
                 }else{
                     assert!(headers.to_lowercase().contains("x-mcp-access: full"));
                     let len=headers.to_lowercase().lines().find_map(|s|s.strip_prefix("content-length: ")).unwrap().parse().unwrap();
                     let mut buf=vec![0;len];
                     reader.read_exact(&mut buf).unwrap();
                     let data:Value=serde_json::from_slice(&buf).unwrap();
-                    assert_eq!(data["operation"],"create_record");
+                    assert_eq!(data["operation"],op);
+                    assert!(data.get("permanent").is_none());
                     assert_eq!(data["confirm"],true);
-                    json!({"operation":"create_record","uuid":"ca37da3d-a5a2-42f3-afe6-a78573adecb0","committed":true,"version":"1"})
+                    json!({"operation":op,"marked":marked,"deleted":deleted,"uuid":"ca37da3d-a5a2-42f3-afe6-a78573adecb0","committed":true,"version":"1"})
                 }.to_string();
                 write!(
                     stream,
@@ -1347,8 +1369,15 @@ fn record_write_checks_service_before_post() {
             ),
             ..Default::default()
         };
-        let result=Runtime::new().unwrap().block_on(s.call("create_record",json!({"object_type":"Справочник","object_name":"Demo","values":{"Наименование":"Тест"},"confirm":true})));
-        if authorized {
+        let args = if op == "delete_record" {
+            json!({"object_type":"Catalog","object_name":"Demo","uuid":"ca37da3d-a5a2-42f3-afe6-a78573adecb0","expected_version":"v1","confirm":true})
+        } else {
+            json!({"object_type":"Справочник","object_name":"Demo","values":{"Наименование":"Тест"},"confirm":true})
+        };
+        let result = Runtime::new().unwrap().block_on(s.call(op, args));
+        if op == "delete_record" && (!marked || deleted) {
+            assert!(result.unwrap_err().contains("не подтверждена"));
+        } else if authorized {
             assert_eq!(result.unwrap()["committed"], true)
         } else {
             assert!(result.unwrap_err().contains("MCP_Запись"))

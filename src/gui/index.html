@@ -40,7 +40,7 @@
    <div id="vault" hidden><label>Пароль для этого адреса и логина</label><div class="row"><input type="password" id="password" autocomplete="new-password"><button id="setPassword" class="border">Записать в Windows</button><button id="forget" class="danger">Забыть</button></div>
    <p>Запись и удаление пароля выполняются сразу. В файле остаётся только идентификатор.</p></div>
    <label id="envField" hidden>Имя переменной с паролем<input id="env" placeholder="MCP_1C_PASSWORD_DEMO" autocomplete="off"><small>Чтение настроек MCP_1C_* из окружения будет разрешено. Проверьте переменные в клиенте.</small></label>
-   <label>Доступ к данным<select id="dbAccess"><option value="">Только чтение</option><option value="full">Полный доступ · создание, изменение, удаление</option></select><small>Запись требует роли MCP_Запись и прав 1С. Клиент MCP сможет менять данные.</small></label>
+   <label>Доступ к данным<select id="dbAccess"><option value="">Только чтение</option><option value="full">Полный доступ · создание, изменение, пометка на удаление</option></select><small>Запись требует роли MCP_Запись и прав 1С. Клиент MCP сможет менять данные.</small></label>
    <div class="grid"><label>Таймаут, с<input type="number" min="1" max="3600" id="timeout"></label><label>Ответ до, МиБ<input type="number" min="1" max="512" id="max"></label></div>
   </div>
   <div id="xml"><label>Каталог выгрузки с Configuration.xml</label><div class="row"><input id="dump" placeholder="C:\1C\XML"><button data-pick="dump" class="border">Обзор…</button></div></div>

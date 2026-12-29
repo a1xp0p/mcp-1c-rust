@@ -1,6 +1,6 @@
 [package]
 name = "mcp-1c-rust"
-version = "0.10.5"
+version = "1.0.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/a1xp0p/mcp-1c-rust"

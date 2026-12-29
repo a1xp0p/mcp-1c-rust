@@ -336,6 +336,9 @@ impl Connection {
         if write
             && (v["operation"] != a["operation"]
                 || v["committed"] != true
+                // Подтверждаем только пометку, даже если сервис старой версии.
+                || v["deleted"] == true
+                || (name == "delete_record" && v["marked"] != true)
                 || !v["uuid"]
                     .as_str()
                     .is_some_and(|s| uuid::Uuid::parse_str(s).is_ok())

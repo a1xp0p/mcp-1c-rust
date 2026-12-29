@@ -1259,3 +1259,100 @@ fn native_package_timeout_no_retry() {
     assert!(e.contains("таймаут"), "{e}");
     peer.join().unwrap();
 }
+
+// Проверяем закрытый режим и на уровне списка команд, и при прямом вызове.
+// Смена имени базы не должна переносить права другой записи.
+#[test]
+fn record_access_is_per_connection() {
+    let rt = Runtime::new().unwrap();
+    let config = json!([{"name":"old","base":"http://127.0.0.1:1"},{"name":"writer","base":"http://127.0.0.1:1","access":"full"}]);
+    let server = Server::from_bases(&config, |_| None).unwrap();
+    let tools = server.tools();
+    for op in ["create_record", "update_record", "delete_record"] {
+        let t = tools.iter().find(|t| t["name"] == op).unwrap();
+        assert_eq!(
+            t["inputSchema"]["properties"]["base"]["enum"],
+            json!(["writer"])
+        );
+        assert!(
+            rt.block_on(server.call(op, json!({"base":"old","confirm":true})))
+                .unwrap_err()
+                .contains("недоступен")
+        );
+    }
+    assert!(
+        Server::from_bases(
+            &json!([{"name":"a","base":"http://127.0.0.1","access":"yes"}]),
+            |_| None
+        )
+        .is_err()
+    );
+    let mut args = json!({"base":"writer","object_type":"Catalog","object_name":"Demo","values":{"Наименование":"Тест"},"confirm":false});
+    let bad = rt
+        .block_on(server.call("create_record", args.clone()))
+        .unwrap_err();
+    assert!(bad.contains("confirm"));
+    args["confirm"] = json!(true);
+    args["object_name"] = json!("Demo.Ссылка");
+    assert!(
+        rt.block_on(server.call("create_record", args))
+            .unwrap_err()
+            .contains("техническое")
+    );
+}
+
+#[test]
+fn record_write_checks_service_before_post() {
+    for authorized in [false, true] {
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", socket.local_addr().unwrap());
+        let peer = std::thread::spawn(move || {
+            for route in ["GET /version ", "POST /record-write "] {
+                let (mut stream, _) = socket.accept().unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert!(reader.read_line(&mut headers).unwrap() > 0)
+                }
+                assert!(headers.starts_with(route));
+                let body=if route.starts_with("GET"){
+                    json!({"version":"0.10.5","record_protocol":"mcp-1c-rust/records-1","can_write":authorized})
+                }else{
+                    assert!(headers.to_lowercase().contains("x-mcp-access: full"));
+                    let len=headers.to_lowercase().lines().find_map(|s|s.strip_prefix("content-length: ")).unwrap().parse().unwrap();
+                    let mut buf=vec![0;len];
+                    reader.read_exact(&mut buf).unwrap();
+                    let data:Value=serde_json::from_slice(&buf).unwrap();
+                    assert_eq!(data["operation"],"create_record");
+                    assert_eq!(data["confirm"],true);
+                    json!({"operation":"create_record","uuid":"ca37da3d-a5a2-42f3-afe6-a78573adecb0","committed":true,"version":"1"})
+                }.to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                if !authorized {
+                    break;
+                }
+            }
+        });
+        let s = Server {
+            online: Some(
+                Connection::new(&url, String::new(), String::new())
+                    .unwrap()
+                    .with_access("full")
+                    .unwrap(),
+            ),
+            ..Default::default()
+        };
+        let result=Runtime::new().unwrap().block_on(s.call("create_record",json!({"object_type":"Справочник","object_name":"Demo","values":{"Наименование":"Тест"},"confirm":true})));
+        if authorized {
+            assert_eq!(result.unwrap()["committed"], true)
+        } else {
+            assert!(result.unwrap_err().contains("MCP_Запись"))
+        }
+        peer.join().unwrap()
+    }
+}

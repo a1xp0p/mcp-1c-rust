@@ -70,6 +70,7 @@ pub fn run(skip: usize) -> Result<(), String> {
     };
     let mut timeout = setting("MCP_1C_REQUEST_TIMEOUT");
     let mut size = setting("MCP_1C_MAX_RESPONSE_SIZE");
+    let mut access = String::new();
     let mut base = setting("MCP_1C_BASE_URL");
     let mut user = setting("MCP_1C_USER");
     let mut dump = setting("MCP_1C_DUMP");
@@ -104,6 +105,7 @@ pub fn run(skip: usize) -> Result<(), String> {
             "--project-root" => &mut project,
             "--request-timeout" => &mut timeout,
             "--max-response-size" => &mut size,
+            "--access" => &mut access,
             "--base" => &mut base,
             "--password-env" => &mut password_env,
             #[cfg(all(windows, feature = "gui"))]
@@ -160,6 +162,9 @@ pub fn run(skip: usize) -> Result<(), String> {
         return Err("Для фильтра укажите --export-log".into());
     }
     journal.configure(debug, bodies, verbose, quiet)?;
+    if !access.is_empty() && base.is_empty() {
+        return Err("--access требует --base. Для --bases укажите access в каждой записи".into());
+    }
     let mut server = Server::default();
     if !bases.is_empty() {
         if !base.is_empty() || !dump.is_empty() || !epf.is_empty() {
@@ -237,21 +242,28 @@ pub fn run(skip: usize) -> Result<(), String> {
         } else {
             gui::read_password(&base, &user, &credential)?
         };
-        server.online = Some(Connection::with_limits(
-            &base,
-            user,
-            pass,
-            if timeout.is_empty() {
-                30
+        server.online = Some(
+            Connection::with_limits(
+                &base,
+                user,
+                pass,
+                if timeout.is_empty() {
+                    30
+                } else {
+                    timeout.parse().map_err(|_| "Проверьте таймаут")?
+                },
+                if size.is_empty() {
+                    16
+                } else {
+                    size.parse().map_err(|_| "Проверьте размер ответа")?
+                },
+            )?
+            .with_access(if access.is_empty() {
+                "read_only"
             } else {
-                timeout.parse().map_err(|_| "Проверьте таймаут")?
-            },
-            if size.is_empty() {
-                16
-            } else {
-                size.parse().map_err(|_| "Проверьте размер ответа")?
-            },
-        )?)
+                &access
+            })?,
+        )
     }
     if !dump.is_empty() {
         server.dump = Some(Dump::open(Path::new(&dump))?)

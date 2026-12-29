@@ -351,6 +351,11 @@ impl<'a> Trace<'a> {
             bodies: s.bodies
                 && !tool.starts_with("memory_")
                 && !tool.starts_with("external_")
+                && !crate::is_mutation(tool)
+                && !matches!(
+                    tool,
+                    "read_record" | "compare_records" | "service_info" | "extension_inventory"
+                )
                 && !matches!(tool, "query_package" | "check_bsl" | "live_extensions"),
             pass,
             record: Value::Null,

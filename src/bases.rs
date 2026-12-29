@@ -15,7 +15,14 @@ impl Server {
             if entry.keys().any(|k| {
                 !matches!(
                     k.as_str(),
-                    "name" | "base" | "user" | "password_env" | "dump" | "timeout" | "max_mib"
+                    "name"
+                        | "base"
+                        | "user"
+                        | "password_env"
+                        | "dump"
+                        | "timeout"
+                        | "max_mib"
+                        | "access"
                 )
             }) {
                 return Err("Проверьте ключи подключения. Пароли в файле запрещены".into());
@@ -55,6 +62,14 @@ impl Server {
                         .try_into()
                         .map_err(|_| "Размер слишком большой")?,
                 )?);
+            }
+            if let Some(mode) = item.get("access") {
+                s.online = Some(
+                    s.online
+                        .take()
+                        .ok_or("Режим доступа требует HTTP")?
+                        .with_access(mode.as_str().ok_or("Проверьте access")?)?,
+                );
             }
             let path = string("dump")?;
             if !path.is_empty() {

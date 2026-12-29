@@ -4,6 +4,7 @@ use std::time::Duration;
 
 pub struct Connection {
     url: Url,
+    full: bool,
     bridge: Option<epf::Bridge>,
     client: Client,
     max_mib: usize,
@@ -44,17 +45,34 @@ impl Connection {
         let url = Self::endpoint(base)?;
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .timeout(Duration::from_secs(timeout))
             .build()
             .map_err(|_| "Ошибка HTTP-клиента")?;
         Ok(Self {
             url,
+            full: false,
             bridge: None,
             max_mib,
             client,
             user,
             password,
         })
+    }
+    /// Только локальные настройки подключения могут разрешить запись.
+    pub fn with_access(mut self, mode: &str) -> Result<Self> {
+        self.full = match mode {
+            "read_only" => false,
+            "full" if self.bridge.is_none() => true,
+            _ => return Err("Укажите read_only или full для HTTP".into()),
+        };
+        Ok(self)
+    }
+    pub fn full_access(&self) -> bool {
+        self.full && self.bridge.is_none()
+    }
+    pub fn is_http(&self) -> bool {
+        self.bridge.is_none()
     }
     pub fn local(bridge: epf::Bridge) -> Result<Self> {
         let mut c = Self::new("http://127.0.0.1", String::new(), String::new())?;
@@ -68,7 +86,48 @@ impl Connection {
         trace: &mut diagnostics::Trace<'_>,
     ) -> Result<Value> {
         trace.source(if self.bridge.is_some() { "EPF" } else { "HTTP" });
+        let write = records::is_mutation(name);
+        if write && !self.full_access() {
+            return Err("Подключение только для чтения".into());
+        }
+        if name == "compare_records" {
+            records::validate(name, a)?;
+            let mut first = a.clone();
+            first.as_object_mut().unwrap().remove("other_uuid");
+            let mut second = first.clone();
+            second["uuid"] = a["other_uuid"].clone();
+            let left = Box::pin(self.call("read_record", &mut first, trace)).await?;
+            let right = Box::pin(self.call("read_record", &mut second, trace)).await?;
+            return records::compare(a, &left, &right);
+        }
         let (route, post) = match name {
+            "service_info" => ("version", false),
+            "extension_inventory" => ("extensions-info", false),
+            "read_record" | "create_record" | "update_record" | "delete_record" => {
+                records::validate(name, a)?;
+                let info = Box::pin(self.call("service_version", &mut json!({}), trace)).await?;
+                if info["record_protocol"] != "mcp-1c-rust/records-1" {
+                    if write {
+                        return Err(
+                            "Нужен собственный CFE с поддержкой записи. Изменения не отправлены"
+                                .into(),
+                        );
+                    }
+                    let result =
+                        Box::pin(self.call("query_package", &mut records::read_package(a), trace))
+                            .await?;
+                    return records::from_package(a, &result);
+                }
+                if write && info["can_write"] != true {
+                    return Err("У пользователя 1С нет роли MCP_Запись".into());
+                }
+                a["operation"] = json!(name);
+                if write {
+                    ("record-write", true)
+                } else {
+                    ("record-read", true)
+                }
+            }
             "service_version" => ("version", false),
             "live_extensions" => ("extensions", false),
             "get_configuration_info" => ("configuration", false),
@@ -204,11 +263,16 @@ impl Connection {
         if name == "query_package" {
             r = r.timeout(Duration::from_secs(a["timeout"].as_u64().unwrap()))
         }
+        if write {
+            r = r.header("X-MCP-Access", "full");
+        }
         if !self.user.is_empty() {
             r = r.basic_auth(&self.user, Some(&self.password))
         }
         let mut resp = r.send().await.map_err(|e| {
-            if e.is_timeout() {
+            if write {
+                "Соединение прервано. Статус записи неизвестен, проверьте данные перед повтором"
+            } else if e.is_timeout() {
                 "Истёк таймаут HTTP-запроса к 1С"
             } else {
                 "Сервис 1С недоступен. Проверьте адрес и сертификат"
@@ -217,6 +281,15 @@ impl Connection {
         trace.status(resp.status().as_u16());
         if name == "query_package" && matches!(resp.status().as_u16(), 404 | 405 | 501) {
             return Err("Сервис не поддерживает query-package. Обновите расширение".into());
+        }
+        if write && !resp.status().is_success() {
+            return Err(match resp.status().as_u16() {
+                403 => "Запись запрещена ролью или правами 1С",
+                409 => "Конфликт версии, состояние объекта или ссылки не допускают изменение",
+                400 => "1С отклонила данные. Проверьте поля и ограничения",
+                _ => "Статус записи неизвестен. Проверьте данные перед повтором",
+            }
+            .into());
         }
         if !resp.status().is_success() {
             return Err(format!("1С вернула HTTP {}", resp.status().as_u16()));
@@ -247,6 +320,29 @@ impl Connection {
         let v: Value =
             serde_json::from_slice(bytes.strip_prefix(&[239, 187, 191]).unwrap_or(&bytes))
                 .map_err(|_| "Ожидался JSON от 1С")?;
+        if name == "service_info" {
+            if !v["version"].is_string() {
+                return Err("Нет версии HTTP-сервиса".into());
+            }
+            return Ok(
+                json!({"version":v["version"],"access":if self.full_access(){"full"}else{"read_only"},"record_protocol":v["record_protocol"],"role_write":v["can_write"]==true,"can_write":self.full_access()&&v["record_protocol"]=="mcp-1c-rust/records-1"&&v["can_write"]==true,"package_protocol":v["package_protocol"]}),
+            );
+        }
+        if name == "extension_inventory" {
+            let entries = v.as_array().ok_or("Нет сведений о расширениях")?;
+            let items=entries.iter().map(|x|json!({"name":x["name"],"version":x["version"],"active":x["active"],"safe_mode":x["safe_mode"],"scope":x["scope"],"uuid":x["uuid"],"install_hash":x["install_hash"]})).collect::<Vec<_>>();
+            return Ok(json!({"source":"live","items":items}));
+        }
+        if write
+            && (v["operation"] != a["operation"]
+                || v["committed"] != true
+                || !v["uuid"]
+                    .as_str()
+                    .is_some_and(|s| uuid::Uuid::parse_str(s).is_ok())
+                || (name != "create_record" && v["uuid"] != a["uuid"]))
+        {
+            return Err("Запись не подтверждена. Проверьте состояние в 1С перед повтором".into());
+        }
         if name == "live_extensions" {
             return live::inspect(&v, a);
         }

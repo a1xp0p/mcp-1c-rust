@@ -26,7 +26,9 @@ pub mod project;
 mod prompts;
 mod queries;
 mod query;
+mod records;
 mod reference;
+pub use records::is_mutation;
 pub mod rpc;
 mod search;
 pub use dump::Dump;
@@ -54,7 +56,26 @@ impl Server {
         if !self.bases.is_empty() {
             return self.named_tools();
         }
-        let mut tools = Self::catalog(self.online.is_some(), self.dump.is_some());
+        let mut tools = Self::catalog_access(
+            self.online.is_some(),
+            self.dump.is_some(),
+            self.online.as_ref().is_some_and(Connection::full_access),
+        );
+        if self.online.as_ref().is_some_and(|c| !c.is_http()) {
+            tools.retain(|t| {
+                !matches!(
+                    t["name"].as_str(),
+                    Some(
+                        "service_info"
+                            | "extension_inventory"
+                            | "read_record"
+                            | "compare_records"
+                            | "query_package"
+                            | "live_extensions"
+                    )
+                )
+            });
+        }
         if let Some(store) = &self.memory {
             tools.extend(store.tools())
         }
@@ -65,6 +86,10 @@ impl Server {
         tools
     }
     pub fn catalog(online: bool, dump: bool) -> Vec<Value> {
+        Self::catalog_access(online, dump, false)
+    }
+    // Режим выбирается владельцем подключения. Ни один аргумент модели не может его изменить.
+    pub fn catalog_access(online: bool, dump: bool, full: bool) -> Vec<Value> {
         let mut list = vec![];
         let mut add = |name: &str, description: &str, fields: &str| {
             let mut props = json!({});
@@ -80,7 +105,8 @@ impl Server {
                     }
                     "timeout" => json!({"type":"integer","minimum":1,"maximum":120}),
                     "row_limit" | "limit" => json!({"type":"integer","minimum":1,"maximum":1000}),
-                    "details" | "include_references" | "cross_branch_only" => {
+                    "confirm" | "permanent" | "details" | "include_references"
+                    | "cross_branch_only" => {
                         json!({"type":"boolean"})
                     }
                     "subsystem_content_limit"
@@ -94,8 +120,12 @@ impl Server {
                     | "predefined_offset"
                     | "exchange_content_offset"
                     | "common_content_offset" => json!({"type":"integer","minimum":0}),
-                    "parameters" | "organization" | "period" => json!({"type":"object"}),
-                    "event" | "terms" => json!({"type":"array","items":{"type":"string"}}),
+                    "values" | "sections" | "parameters" | "organization" | "period" => {
+                        json!({"type":"object"})
+                    }
+                    "fields" | "event" | "terms" => {
+                        json!({"type":"array","items":{"type":"string"}})
+                    }
                     _ => json!({"type":"string"}),
                 };
             }
@@ -190,6 +220,43 @@ impl Server {
             );
         }
         if online {
+            add(
+                "service_info",
+                "Версия HTTP-сервиса и доступные права текущего подключения",
+                "",
+            );
+            add(
+                "extension_inventory",
+                "Список установленных расширений и версий без передачи кода",
+                "",
+            );
+            add(
+                "read_record",
+                "Прочитать элемент справочника или документ по UUID. fields — имена реквизитов и табличных частей. version нужна для изменений.",
+                "object_type object_name uuid fields?",
+            );
+            add(
+                "compare_records",
+                "Сравнить два объекта одного типа по выбранным реквизитам",
+                "object_type object_name uuid other_uuid fields",
+            );
+            if full {
+                add(
+                    "create_record",
+                    "Создать элемент справочника или непроведённый документ. values — объект реквизитов (строка, число, булево или {type:date|reference|enum,value:...}), sections — объект массивов строк табличных частей. Только по явному поручению пользователя, confirm=true.",
+                    "object_type object_name values sections? confirm",
+                );
+                add(
+                    "update_record",
+                    "Изменить перечисленные реквизиты объекта с версией из read_record. sections заменяет только переданные табличные части целиком. Требуется confirm=true.",
+                    "object_type object_name uuid expected_version values sections? confirm",
+                );
+                add(
+                    "delete_record",
+                    "Пометить объект на удаление. permanent=true окончательно удаляет уже помеченный объект после контроля ссылок. Только по явному поручению, confirm=true.",
+                    "object_type object_name uuid expected_version permanent? confirm",
+                );
+            }
             add(
                 "live_extensions",
                 "Установленные CFE и их модули из HTTP. Для поиска укажите query, для чтения — extension_module из списка.",

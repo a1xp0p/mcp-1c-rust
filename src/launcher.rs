@@ -213,7 +213,7 @@ fn payload() -> Result<Vec<u8>> {
             .with_file_name("MCP_HTTPService.cfe"),
     )
     .map_err(|_| "Поместите MCP_HTTPService.cfe рядом с программой")?;
-    if hash(&bytes) != "0e54430401dc7af3545da1c0338a4375441b3cebaba72298d24ba2da4c2fb3eb" {
+    if hash(&bytes) != "da2c5507ea990451dd693bf8a10b1d776285470fc90d62c0b82511f778113f66" {
         return Err("Неверная контрольная сумма CFE".into());
     }
     Ok(bytes)

@@ -51,7 +51,7 @@ function edit(){
  $('password').value='';$('testStatus').textContent='';
  if(!b)return;
  $('bname').value=b.name;$('url').value=b.base;$('user').value=b.user;$('dump').value=b.dump;
- $('timeout').value=b.timeout;$('max').value=b.max_mib;
+ $('dbAccess').value=b.access==='full'?'full':'';$('timeout').value=b.timeout;$('max').value=b.max_mib;
  $('kind').value=b.dump?(b.base?'both':'xml'):'http';
  $('auth').value=b.credential?'vault':b.password_env?'env':'none';
  $('env').value=b.password_env;
@@ -79,6 +79,7 @@ function readBase(e){
  b.name=$('bname').value.trim();b.base=url;b.user=user;
  b.dump=$('kind').value==='http'?'':$('dump').value.trim();
  b.password_env=http&&$('auth').value==='env'?$('env').value.trim():'';
+ b.access=http?$('dbAccess').value:'';
  b.timeout=http?Number($('timeout').value):30;b.max_mib=http?Number($('max').value):16;
  $('testStatus').textContent='';fields();list();changed()
 }

@@ -35,6 +35,8 @@ pub(super) struct Base {
     credential: String,
     timeout: u64,
     max_mib: usize,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    access: String,
 }
 impl Default for Base {
     fn default() -> Self {
@@ -47,6 +49,7 @@ impl Default for Base {
             credential: String::new(),
             timeout: 30,
             max_mib: 16,
+            access: String::new(),
         }
     }
 }
@@ -115,9 +118,15 @@ pub(crate) fn open_bases(
             .bases
             .get_mut(b.name.trim())
             .ok_or("База не найдена")?;
-        target.online = Some(Connection::with_limits(
-            &b.base, b.user, pass, b.timeout, b.max_mib,
-        )?);
+        target.online = Some(
+            Connection::with_limits(&b.base, b.user, pass, b.timeout, b.max_mib)?.with_access(
+                if b.access.is_empty() {
+                    "read_only"
+                } else {
+                    &b.access
+                },
+            )?,
+        );
     }
     Ok(server)
 }
@@ -129,6 +138,11 @@ fn absolute(path: &str) -> Result<()> {
 }
 impl Base {
     pub fn validate(&self) -> Result<()> {
+        if !matches!(self.access.as_str(), "" | "read_only" | "full")
+            || (!self.access.is_empty() && self.base.is_empty())
+        {
+            return Err("Проверьте режим доступа к базе".into());
+        }
         if self.name.trim().is_empty() {
             return Err("Введите название подключения".into());
         }
@@ -276,6 +290,9 @@ impl Settings {
                         return Err("Для переменной пароля разрешите чтение окружения".into());
                     }
                     pair(&mut args, "--base", &b.base);
+                    if b.access == "full" {
+                        pair(&mut args, "--access", "full");
+                    }
                     pair(&mut args, "--user", &b.user);
                     pair(&mut args, "--credential", &b.credential);
                     pair(&mut args, "--password-env", &b.password_env);

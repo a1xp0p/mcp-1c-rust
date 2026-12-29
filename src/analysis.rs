@@ -40,10 +40,10 @@ pub fn w(t: &[Token], i: usize) -> &str {
 fn ident(k: &str) -> bool {
     k.starts_with(|c: char| c.is_alphabetic() || c == '_')
 }
-fn declaration(k: &str) -> bool {
+pub fn declaration(k: &str) -> bool {
     matches!(k, "процедура" | "функция" | "procedure" | "function")
 }
-fn call(t: &[Token], i: usize) -> bool {
+pub fn call(t: &[Token], i: usize) -> bool {
     let k = w(t, i);
     ident(k)
         && w(t, i + 1) == "("
@@ -72,11 +72,12 @@ fn call(t: &[Token], i: usize) -> bool {
                 | "изменениеиконтроль"
         )
 }
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Graph {
     methods: Vec<Method>,
     errors: Vec<String>,
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Method {
     path: String,
     name: String,
@@ -148,6 +149,10 @@ impl Graph {
                     .push((prefix.into(), k.into(), x.line));
             }
         }
+    }
+    pub fn merge(&mut self, other: Self) {
+        self.methods.extend(other.methods);
+        self.errors.extend(other.errors);
     }
     pub fn query(&self, a: &Value) -> Result<Value> {
         let q = a["query"].as_str().unwrap().trim().to_lowercase();
@@ -337,4 +342,103 @@ pub fn check(a: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"checked":checked,"hbk":book.is_some(),"diagnostics":problems,"analysis":"static"}))
+}
+impl Graph {
+    fn dispatch_id(&self, id: usize) -> Value {
+        let m = &self.methods[id];
+        json!({"path":m.path,"method":m.name,"line":m.line,"extension":m.scope})
+    }
+    pub fn dispatch(&self, name: &str, a: &Value) -> Result<Value> {
+        if name == "method_calls" {
+            return self.query(a);
+        }
+        let scope = a["extension"].as_str().unwrap_or("");
+        let mut local = BTreeMap::new();
+        let mut qualified = BTreeMap::new();
+        for (i, m) in self
+            .methods
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.scope == scope)
+        {
+            local
+                .entry((&m.path, &m.name))
+                .or_insert_with(Vec::new)
+                .push(i);
+            if !m.owner.is_empty() {
+                qualified
+                    .entry((&m.owner, &m.name))
+                    .or_insert_with(Vec::new)
+                    .push(i)
+            }
+        }
+        if name == "find_dead_code" {
+            let used: BTreeSet<_> = self
+                .methods
+                .iter()
+                .flat_map(|m| m.calls.iter().map(|(_, n, _)| n))
+                .collect();
+            let rows = self
+                .methods
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.scope == scope && !used.contains(&m.name) && m.hooks.is_empty())
+                .map(|(i, _)| self.dispatch_id(i))
+                .collect();
+            let mut result = insights::page(rows, a);
+            result["warning"] =
+                json!("Возможны обработчики событий, внешние и динамические вызовы");
+            return Ok(result);
+        }
+        let find = |field: &str| -> Result<usize> {
+            let q = a[field].as_str().unwrap().to_lowercase();
+            let (owner, n) = q.rsplit_once('.').unwrap_or(("", &q));
+            let mut hits = self.methods.iter().enumerate().filter(|(_, m)| {
+                m.scope == scope && m.name == n && (owner.is_empty() || m.owner == owner)
+            });
+            let (id, _) = hits.next().ok_or_else(|| format!("Метод {q} не найден"))?;
+            if hits.next().is_some() {
+                return Err(format!("Неоднозначный метод {q}"));
+            }
+            Ok(id)
+        };
+        let start = find("from")?;
+        let end = find("to")?;
+        let mut queue = std::collections::VecDeque::from([start]);
+        let mut parents = BTreeMap::from([(start, (start, 0))]);
+        while let Some(i) = queue.pop_front() {
+            if i == end {
+                break;
+            }
+            let m = &self.methods[i];
+            for (prefix, n, line) in &m.calls {
+                let hits = if prefix.is_empty() {
+                    local.get(&(&m.path, n))
+                } else {
+                    qualified.get(&(prefix, n))
+                };
+                if let Some([next]) = hits.map(Vec::as_slice)
+                    && let std::collections::btree_map::Entry::Vacant(e) = parents.entry(*next)
+                {
+                    e.insert((i, *line));
+                    queue.push_back(*next)
+                }
+            }
+        }
+        let mut path = vec![];
+        let mut pos = end;
+        while let Some(&(prev, line)) = parents.get(&pos) {
+            let mut v = self.dispatch_id(pos);
+            if pos != start {
+                v["caller_line"] = json!(line)
+            }
+            path.push(v);
+            if pos == start {
+                break;
+            }
+            pos = prev
+        }
+        path.reverse();
+        Ok(json!({"path":path,"errors":self.errors,"resolution":"local_and_qualified_only"}))
+    }
 }

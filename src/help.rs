@@ -6,6 +6,9 @@ pub fn help() {
     println!(
         "  --memory-dir КАТАЛОГ --memory-id КЛЮЧ [--memory-write]  Заметки и общие шаблоны. С --bases ключом служит имя базы.\n  MCP_1C_HBK — путь к локальному shcntx_ru.hbk."
     );
+    println!(
+        "  --index-dir КАТАЛОГ  Постоянный индекс SQLite и поиск fts. Абсолютный путь вне выгрузки.\n  --sarif ФАЙЛ  Диагностика bsl-analyzer. --junit ФАЙЛ  Результаты YAxUnit. Оба с --dump."
+    );
     println!("  --export-docs XML НОВЫЙ_КАТАЛОГ  Создать README.md и описания объектов.");
     #[cfg(all(windows, feature = "gui"))]
     println!(

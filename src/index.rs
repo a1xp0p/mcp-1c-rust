@@ -1,4 +1,4 @@
-//! Локальный индекс одной выгрузки. Исходники BSL читаем только по запросу.
+//! Локальный индекс одной выгрузки. При включённом SQLite сохраняем также граф и текст BSL.
 use crate::{
     dump::{field, parse, read},
     extensions::Layout,
@@ -12,8 +12,12 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+mod workspace;
 type Key = (String, String);
 pub struct Index {
+    root: PathBuf,
+    pub disk: Option<cache::Cache>,
+    pub elapsed: u128,
     graph: std::sync::OnceLock<analysis::Graph>,
     pub layout: Layout,
     pub xml: Vec<PathBuf>,
@@ -79,6 +83,21 @@ fn reference(t: &str) -> Option<String> {
 fn extract(data: &str) -> Result<Value> {
     let doc = parse(data)?;
     let root = doc.root_element();
+    if !field(root, "name").is_empty() && root.attribute("uuid").is_some() {
+        let mut refs = BTreeSet::new();
+        let mut fields = vec![];
+        for node in root.descendants().filter(Node::is_element) {
+            if let Some(r) = node.text().and_then(reference) {
+                refs.insert(r);
+            }
+            if node != root && !field(node, "name").is_empty() {
+                fields.push(json!({"name":field(node,"name"),"kind":node.tag_name().name(),"types":forms::types(node)}))
+            }
+        }
+        return Ok(
+            json!({"kind":root.tag_name().name(),"name":field(root,"name"),"guid":root.attribute("uuid"),"fields":fields,"references":refs,"movements":[],"children":[]}),
+        );
+    }
     if root.has_tag_name("Rights") {
         // Храним запреты и шаблоны. RLS не вычисляется от имени пользователя.
         let mut rows = vec![];
@@ -181,9 +200,15 @@ impl Index {
         xml: Vec<PathBuf>,
         bsl: Vec<PathBuf>,
         old: Option<&Self>,
+        dir: Option<&Path>,
     ) -> Result<Self> {
+        let start = std::time::Instant::now();
+        let mut disk = dir.map(|p| cache::Cache::open(root, p)).transpose()?;
         let layout = Layout::discover(root, &xml)?;
         let mut idx = Self {
+            root: root.to_owned(),
+            disk: None,
+            elapsed: 0,
             graph: Default::default(),
             layout,
             xml,
@@ -229,7 +254,19 @@ impl Index {
             };
             // Проверяем содержимое даже при совпадении даты и размера файла.
             let hash: [u8; 32] = Sha256::digest(data.as_bytes()).into();
-            let part = if let Some((_, prior)) = old
+            let part = if let Some(c) = &disk {
+                let path_id = rel(root, path);
+                if let Some(v) = c.load::<Value>(&path_id, &hash)? {
+                    idx.reused += 1;
+                    Arc::new(v)
+                } else if let Ok(v) = extract(&data) {
+                    c.save(&path_id, &hash, &v, None)?;
+                    Arc::new(v)
+                } else {
+                    idx.errors.push(path_id);
+                    continue;
+                }
+            } else if let Some((_, prior)) = old
                 .and_then(|i| i.cache.get(path))
                 .filter(|(h, _)| *h == hash)
             {
@@ -273,7 +310,7 @@ impl Index {
             let mut item = (*part).clone();
             let mut id = format!("{}.{}", s(&item["kind"]), s(&item["name"]));
             let segments: Vec<_> = local.trim_end_matches(".xml").split('/').collect();
-            if segments.len() > 2 {
+            if segments.len() > 2 && !local.ends_with(".mdo") {
                 id = format!("{}.{}.{}", metadata::kind(segments[0]), segments[1], id);
                 if item["kind"] == "Subsystem" {
                     id = format!(
@@ -288,7 +325,9 @@ impl Index {
                     )
                 }
             }
-            let prefix = if item["kind"] == "Configuration" {
+            let prefix = if local.ends_with(".mdo") {
+                format!("{}/", path_id.rsplit_once('/').map_or("", |x| x.0))
+            } else if item["kind"] == "Configuration" {
                 rel(root, &dir.join("Ext")) + "/"
             } else {
                 format!("{}/", path_id.trim_end_matches(".xml"))
@@ -325,6 +364,35 @@ impl Index {
             }
             idx.objects.push(item);
         }
+        if let Some(c) = &mut disk {
+            let mut graph = analysis::Graph::default();
+            for (path, p) in &idx.modules {
+                let scope = idx.layout.owner(p).and_then(|(_, k)| k).unwrap_or_default();
+                let Ok(text) = read(p) else {
+                    idx.errors.push(path.clone());
+                    graph.add(path, scope, Err(String::new()));
+                    continue;
+                };
+                let hash = Sha256::new()
+                    .chain_update(scope)
+                    .chain_update([0])
+                    .chain_update(&text)
+                    .finalize();
+                if let Some(g) = c.load(path, &hash)? {
+                    graph.merge(g);
+                    c.reused += 1
+                } else {
+                    let mut g = analysis::Graph::default();
+                    g.add(path, scope, Ok(text.clone()));
+                    c.save(path, &hash, &g, Some(&text))?;
+                    graph.merge(g);
+                }
+            }
+            c.finish()?;
+            idx.graph.set(graph).ok();
+            idx.disk = disk;
+        }
+        idx.elapsed = start.elapsed().as_millis();
         Ok(idx)
     }
 
@@ -369,6 +437,9 @@ impl Index {
         }
         let q = key(s(&a["query"]));
         match name {
+            n if insights::local(n) && !matches!(n, "find_call_path" | "find_dead_code") => {
+                return self.workspace(name, a);
+            }
             "validate_query_offline" => {
                 return queries::validate(a, |id| {
                     let hits = self.lookup.get(&(scope.to_owned(), key(id)))?;
@@ -378,7 +449,7 @@ impl Index {
                     })
                 });
             }
-            "method_calls" => {
+            "method_calls" | "find_call_path" | "find_dead_code" => {
                 return self
                     .graph
                     .get_or_init(|| {
@@ -396,11 +467,11 @@ impl Index {
                         }
                         graph
                     })
-                    .query(a);
+                    .dispatch(name, a);
             }
             "index_status" => {
                 return Ok(
-                    json!({"objects":self.objects.len(),"modules":self.modules.len(),"parsed_files":self.cache.len(),"reused":self.reused,"errors":page(self.errors.iter().map(|t|json!(t)).collect(),a)}),
+                    json!({"sqlite_bytes":self.disk.as_ref().and_then(cache::Cache::bytes),"persistent":self.disk.is_some(),"elapsed_ms":self.elapsed,"reused_modules":self.disk.as_ref().map(|c|c.reused),"objects":self.objects.len(),"modules":self.modules.len(),"parsed_files":self.cache.len(),"reused":self.reused,"errors":page(self.errors.iter().map(|t|json!(t)).collect(),a)}),
                 );
             }
             "read_module" => {

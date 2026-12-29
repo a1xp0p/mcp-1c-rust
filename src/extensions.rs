@@ -15,6 +15,14 @@ pub struct Layout {
 impl Layout {
     pub fn discover(root: &Path, files: &[PathBuf]) -> Result<Self> {
         let mut roots = BTreeMap::new();
+        for p in files
+            .iter()
+            .filter(|p| p.ends_with("Configuration/Configuration.mdo"))
+        {
+            if let Some(dir) = p.parent().and_then(Path::parent) {
+                roots.insert(dir.to_owned(), None);
+            }
+        }
         let mut entries = vec![];
         let mut found = vec![];
         for path in files.iter().filter(|p| {

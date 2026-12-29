@@ -85,7 +85,12 @@ impl Server {
     pub(crate) fn named_tools(&self) -> Vec<Value> {
         let mut tools = BTreeMap::new();
         for (base, server) in &self.bases {
-            for mut t in server.tools() {
+            let mut catalog = server.tools();
+            if server.dump.is_some() && self.bases.values().filter(|s| s.dump.is_some()).count() > 1
+            {
+                catalog.push(json!({"name":"compare_configurations","description":"Сравнить две выгрузки по именам подключений","inputSchema":{"type":"object","properties":{"other":{"type":"string"},"extension":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":1000}},"required":["other"],"additionalProperties":false}}))
+            }
+            for mut t in catalog {
                 let name = t["name"].as_str().unwrap().to_owned();
                 t["inputSchema"]["properties"]["base"] =
                     json!({"type":"string","enum":[],"description":"Подключение 1С"});

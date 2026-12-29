@@ -1,6 +1,6 @@
 [package]
 name = "mcp-1c-rust"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/a1xp0p/mcp-1c-rust"
@@ -8,6 +8,7 @@ description = "MCP server and embedded Rust tools for 1C HTTP, local EPF and XML
 publish = false
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 base64 = "0.23"
 flate2 = "1"
 zip = {version="9", default-features=false, features=["deflate-flate2-zlib-rs"]}
@@ -21,6 +22,8 @@ uuid = {version="1",features=["v4"]}
 time = {version="0.3",features=["formatting","parsing"]}
 sha2 = "0.11"
 image = {version="0.25",default-features=false,features=["jpeg","png"],optional=true}
+rusqlite = { version = "0.44", features = ["bundled"] }
+similar = "2"
 
 [target.'cfg(windows)'.dependencies]
 encoding_rs = { version = "0.8", optional = true }
@@ -28,11 +31,11 @@ wry = { version = "0.58", default-features = false, optional = true }
 tao = { version = "0.38", default-features = false, features = ["rwh_06"], optional = true }
 windows = { version = "0.62", features = ["Win32_UI_Shell","Win32_System_Com","Win32_UI_WindowsAndMessaging","Win32_Storage_FileSystem"], optional = true }
 keyring = { version = "3", features = ["windows-native"], optional = true }
-serde = { version = "1", features = ["derive"], optional = true }
+
 
 [features]
 default = ["gui"]
-gui = ["dep:encoding_rs","dep:wry","dep:tao","dep:windows","dep:keyring","dep:serde"]
+gui = ["dep:encoding_rs","dep:wry","dep:tao","dep:windows","dep:keyring"]
 project = ["dep:image"]
 
 [build-dependencies]

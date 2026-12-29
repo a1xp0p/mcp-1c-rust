@@ -1,6 +1,7 @@
 //! Общее ядро для stdio и встраивания. Никаких зависимостей от PIM или Tauri.
 mod analysis;
 mod bases;
+mod cache;
 pub mod cli;
 mod details;
 pub mod diagnostics;
@@ -15,6 +16,7 @@ mod gui;
 mod help;
 mod http;
 mod index;
+mod insights;
 #[cfg(all(windows, feature = "gui"))]
 pub mod launcher;
 mod live;
@@ -28,6 +30,8 @@ mod queries;
 mod query;
 mod records;
 mod reference;
+mod reports;
+mod sessions;
 pub use records::is_mutation;
 pub mod rpc;
 mod search;
@@ -76,6 +80,13 @@ impl Server {
                 )
             });
         }
+        if let Some(d) = &self.dump {
+            tools.retain(|t| match t["name"].as_str() {
+                Some("diagnostic_report") => d.6.sarif.is_some(),
+                Some("test_report") => d.6.junit.is_some(),
+                _ => true,
+            });
+        }
         if let Some(store) = &self.memory {
             tools.extend(store.tools())
         }
@@ -100,6 +111,11 @@ impl Server {
                     required.push(k)
                 }
                 props[k] = match k {
+                    "steps" => {
+                        json!({"type":"array","items":{"type":"object"},"maxItems":16,"minItems":1})
+                    }
+                    "max_chars" => json!({"type":"integer","minimum":128,"maximum":4194304}),
+                    "line" => json!({"type":"integer","minimum":1}),
                     "result_indices" => {
                         json!({"type":"array","items":{"type":"integer","minimum":0},"uniqueItems":true})
                     }
@@ -156,6 +172,16 @@ impl Server {
             }
             list.push(json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":props,"required":required,"additionalProperties":false}}))
         };
+        for &(n, d, f) in insights::GLOBAL {
+            add(n, d, f)
+        }
+        if dump {
+            for &(n, d, f) in insights::LOCAL {
+                if n != "compare_configurations" {
+                    add(n, d, f)
+                }
+            }
+        }
         add(
             "form_patterns",
             "Компоновка форм: document, catalog, list, processing, wizard, all",
@@ -181,6 +207,18 @@ impl Server {
                 "method_calls",
                 "Объявления, входящие, исходящие вызовы и перехваты по имени Метод или Модуль.Метод",
                 "query path? extension? offset? limit?",
+            );
+        }
+        if online {
+            add(
+                "benchmark_query",
+                "Время одного чтения с учётом HTTP",
+                "query parameters? limit?",
+            );
+            add(
+                "compare_query_results",
+                "Сравнить две упорядоченные выборки в пределах limit",
+                "query other parameters? limit?",
             );
         }
         if online || dump {
@@ -310,7 +348,7 @@ impl Server {
             );
             add(
                 "search_code",
-                "Поиск в BSL. mode: exact, regex, smart или all_of (terms)",
+                "Поиск в BSL. mode: exact, regex, fts, smart или all_of (terms)",
                 "query? mode? terms? path? limit? offset? category? module? namespace?",
             );
             add(
@@ -402,6 +440,33 @@ impl Server {
                 .as_str()
                 .and_then(|key| self.bases.get(key))
                 .ok_or("Неизвестная база")?;
+            if name == "compare_configurations" {
+                let left = selected.dump.as_ref().ok_or("Нет выгрузки")?;
+                let other = args["other"].as_str().ok_or("Укажите other")?;
+                if other == base.as_str().unwrap() {
+                    return Err("Укажите другую базу".into());
+                }
+                let right = self
+                    .bases
+                    .get(other)
+                    .and_then(|b| b.dump.as_ref())
+                    .ok_or("Нет второй выгрузки")?;
+                if args
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .any(|(k, v)| match k.as_str() {
+                        "other" | "extension" => !v.is_string(),
+                        "offset" => !v.is_u64(),
+                        "limit" => !(1..=1000).contains(&v.as_u64().unwrap_or(0)),
+                        _ => true,
+                    })
+                {
+                    return Err("Неверные параметры сравнения".into());
+                }
+                trace.source("XML");
+                return left.compare(right, &args);
+            }
             return Box::pin(selected.execute(name, args, trace)).await;
         }
         let tool = self
@@ -421,6 +486,8 @@ impl Server {
             let valid = match schema["properties"][k]["type"].as_str() {
                 Some("integer") => v.as_u64().is_some_and(|n| match k.as_str() {
                     k if k == "offset" || k.ends_with("_offset") => true,
+                    "max_chars" => (128..=4194304).contains(&n),
+                    "line" => n > 0,
                     "row_limit" => (1..=1000).contains(&n),
                     "timeout" => (1..=120).contains(&n),
                     k if k.ends_with("_limit") => (1..=500).contains(&n),
@@ -430,6 +497,9 @@ impl Server {
                 Some("boolean") => v.is_boolean(),
                 Some("string") => v.is_string(),
                 Some("object") => v.is_object(),
+                Some("array") if k == "steps" => v
+                    .as_array()
+                    .is_some_and(|s| (1..=16).contains(&s.len()) && s.iter().all(Value::is_object)),
                 Some("array") if k == "result_indices" => v
                     .as_array()
                     .is_some_and(|ids| ids.iter().all(Value::is_u64)),
@@ -441,6 +511,68 @@ impl Server {
             if !valid {
                 return Err("Неизвестный параметр или неверный тип".into());
             }
+        }
+        if name.starts_with("analysis_") {
+            trace.source("XML");
+            let sessions = &self.dump.as_ref().ok_or("Нет выгрузки")?.4;
+            if name != "analysis_batch" {
+                return sessions.control(name, &args);
+            }
+            let mut rows = vec![];
+            let mut size = 0;
+            sessions.check(&args)?;
+            for step in args["steps"].as_array().unwrap() {
+                let tool = step["name"].as_str().ok_or("Нужно имя операции")?;
+                if !sessions::allowed(tool) {
+                    return Err("Только локальный анализ".into());
+                }
+                let params = step.get("arguments").cloned().unwrap_or(json!({}));
+                let value = Box::pin(self.execute(tool, params, trace)).await?;
+                size += value.to_string().len();
+                if size > 4 * 1024 * 1024 {
+                    return Err("Пакет больше 4 МиБ".into());
+                }
+                rows.push(json!({"name":tool,"result":value}))
+            }
+            return sessions.append(&args, rows, size);
+        }
+        if name == "analyze_query" {
+            trace.source("BSL");
+            return Ok(insights::query(args["query"].as_str().unwrap()));
+        }
+        if name == "analyze_log" {
+            trace.source("BSL");
+            return insights::log(&args);
+        }
+        if insights::local(name) {
+            trace.source("XML");
+            return self.dump.as_ref().ok_or("Нет выгрузки")?.call(name, &args);
+        }
+        if matches!(name, "benchmark_query" | "compare_query_results") {
+            let mut params = args.clone();
+            let other = params.as_object_mut().unwrap().remove("other");
+            let start = std::time::Instant::now();
+            let first = Box::pin(self.execute("execute_query", params.clone(), trace)).await?;
+            let mut out = json!({"elapsed_ms":start.elapsed().as_millis(),"limit":args["limit"].as_u64().unwrap_or(100),"bytes":first.to_string().len(),"row_count":first["rows"].as_array().map(Vec::len)});
+            if let Some(q) = other {
+                params["query"] = q;
+                let start = std::time::Instant::now();
+                let second = Box::pin(self.execute("execute_query", params, trace)).await?;
+                out["other_ms"] = json!(start.elapsed().as_millis());
+                if let (Some(x), Some(y)) = (first["rows"].as_array(), second["rows"].as_array()) {
+                    out["equal_rows"] = json!(x == y);
+                    out["other_row_count"] = json!(y.len());
+                    out["first_difference"] = json!(
+                        x.iter()
+                            .zip(y)
+                            .position(|(a, b)| a != b)
+                            .or_else(|| (x.len() != y.len()).then_some(x.len().min(y.len())))
+                    );
+                }
+                out["equal_responses"] = json!(first == second);
+                out["scope"] = json!("returned_page_in_order");
+            }
+            return Ok(out);
         }
         if name.starts_with("memory_") {
             trace.source("memory");

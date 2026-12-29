@@ -1,8 +1,49 @@
-# Инструменты и шаблоны MCP · 1.0.0
+# Инструменты и шаблоны MCP · 2.0.0
 
 [Настройка и примеры](README.md) · [Изменение данных](README.md#пример-безопасного-изменения)
 
 Справочник составлен по ответам `tools/list` и `prompts/list` сервера со всеми источниками. Знак ? после имени означает необязательный аргумент. Для нескольких баз дополнительно укажите base из списка, доступного конкретной команде. Состав и ограничения зависят от подключения. Для точных типов и пределов используйте inputSchema текущего клиента.
+
+## Анализ и сравнение в 2.0.0
+
+[Примеры и ограничения](V2.md)
+
+| Команда | Аргументы | Назначение |
+|---|---|---|
+| `analyze_query` | query | Таблицы, поля, параметры и предупреждения запроса |
+| `analyze_log` | content, limit? | Сводка фрагмента технологического журнала по событиям, длительности и блокировкам |
+| `diagnostic_report` | limit?, offset?, path?, rule? | Результаты bsl-analyzer из файла SARIF, выбранного оператором |
+| `test_report` | limit?, mode?, offset? | Итоги YAxUnit из файла JUnit, выбранного оператором |
+| `analyze_flow` | extension?, limit?, offset?, path, query | Переходы, выходы, кандидаты недостижимого кода и пустые исключения |
+| `find_call_path` | extension?, from, to | Цепочка статических вызовов между методами Модуль.Метод |
+| `find_dead_code` | extension?, limit?, offset? | Методы без явных входящих вызовов, кандидаты для проверки |
+| `find_data_path` | extension?, from, to | Цепочка ссылок XML по полным именам объектов |
+| `impact_analysis` | extension?, field?, limit?, offset?, query | Зависимости объекта и кандидаты в коде, формах и правах |
+| `find_references` | extension?, limit?, offset?, query | Ссылки на идентификатор в XML и BSL |
+| `get_form_handlers` | extension?, path | Обработчики событий и команды по пути к Form.xml |
+| `extract_queries` | extension?, field?, limit?, offset?, path?, table? | Строковые запросы модуля, фильтр по таблице или полю |
+| `get_method_structure` | extension?, limit?, offset?, path, query | Блоки, вызовы и строки метода |
+| `find_calls_in_loop` | extension?, limit?, offset?, path | Вызовы внутри циклов модуля |
+| `code_metrics` | extension?, limit?, offset?, path | Размер, ветвления и вложенность методов |
+| `analyze_bsl` | extension?, limit?, offset?, path | Диагностика модуля и потенциально дорогие операции |
+| `find_usages` | extension?, limit?, offset?, path?, query | Упоминания идентификатора без строк и комментариев |
+| `go_to_definition` | extension?, limit?, offset?, path?, query | Объявления процедур и функций |
+| `rename_preview` | extension?, limit?, offset?, path, query, replacement | Кандидаты переименования без записи |
+| `infer_type` | extension?, line, path, query | Последнее явное присваивание до строки в методе |
+| `git_history` | extension?, limit?, path | История индексированного модуля |
+| `git_blame` | extension?, limit?, offset?, path | Авторство строк модуля |
+| `compare_modules` | extension?, limit?, offset?, other, path | Построчное сравнение модулей |
+| `review_changes` | extension?, limit?, offset?, path | Изменённые строки модуля относительно HEAD |
+| `compare_metadata` | extension?, limit?, offset?, other, query | Различия двух объектов по именам |
+| `compare_extensions` | extension, limit?, offset?, other? | Сравнение расширения с основой или вторым расширением |
+| `index_refresh` | mode | Запустить обновление индекса в фоне или проверить статус |
+| `analysis_start` |  | Открыть временную сессию чтения |
+| `analysis_batch` | session, steps | Выполнить локальные операции в сессии |
+| `analysis_result` | detail?, fields?, limit?, max_chars?, offset?, session | Страница результатов сессии |
+| `analysis_end` | session | Удалить результаты сессии |
+| `benchmark_query` | limit?, parameters?, query | Время одного чтения с учётом HTTP |
+| `compare_query_results` | limit?, other, parameters?, query | Сравнить две упорядоченные выборки в пределах limit |
+| `compare_configurations` | base, other, extension?, offset?, limit? | Сравнить две базы с выгрузками через --bases |
 
 ## BSL и формы
 
@@ -67,7 +108,7 @@
 | `list_extensions` |  | Вложенные расширения XML с однозначными ключами, именами и путями |
 | `metadata_summary` | common_content_limit?, common_content_offset?, exchange_content_limit?, exchange_content_offset?, extension?, kind?, limit?, name?, object_type?, offset?, predefined_limit?, predefined_offset?, section?, subsystem_content_limit?, subsystem_content_offset? | Сводка XML. Укажите kind (configuration, object, subsystem), object_type и name |
 | `find_event_subscriptions` | extension?, name, object_type? | Подписки на события объекта XML |
-| `search_code` | category?, extension?, limit?, mode?, module?, namespace?, offset?, path?, query?, terms? | Поиск в BSL. mode: exact, regex, smart или all_of (terms) |
+| `search_code` | category?, extension?, limit?, mode?, module?, namespace?, offset?, path?, query?, terms? | Поиск в BSL. mode: exact, regex, fts, smart или all_of (terms) |
 | `reload_dump` |  | Обновить индекс после изменения XML и состава файлов BSL |
 | `index_status` | limit?, offset? | Состав индекса и ошибки XML |
 | `find_object` | extension?, limit?, offset?, query | Метаданные и модули по имени, синониму, полному имени или GUID |

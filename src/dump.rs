@@ -8,7 +8,16 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
 };
-pub struct Dump(PathBuf, Mutex<Option<Arc<Index>>>);
+#[derive(Clone)]
+pub struct Dump(
+    PathBuf,
+    Arc<Mutex<Option<Arc<Index>>>>,
+    Arc<Mutex<String>>,
+    Arc<Mutex<()>>,
+    pub(crate) Arc<sessions::Sessions>,
+    Option<PathBuf>,
+    pub(crate) reports::Reports,
+);
 pub(crate) fn read(path: &Path) -> Result<String> {
     if !path.canonicalize().is_ok_and(|p| p == path) {
         return Err("Путь изменён после индексации".into());
@@ -68,7 +77,7 @@ fn files(root: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
             } else if t.is_file()
                 && let Some(ext) = path.extension()
             {
-                if ext.eq_ignore_ascii_case("xml") {
+                if ext.eq_ignore_ascii_case("xml") || ext.eq_ignore_ascii_case("mdo") {
                     xml.push(path)
                 } else if ext.eq_ignore_ascii_case("bsl") {
                     bsl.push(path)
@@ -82,16 +91,35 @@ fn files(root: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
 }
 impl Dump {
     pub fn open(root: &Path) -> Result<Self> {
+        let root = if root.join("src/Configuration/Configuration.mdo").is_file()
+            && !root.join("Configuration.xml").is_file()
+        {
+            root.join("src")
+        } else {
+            root.to_owned()
+        };
         let d = Self(
             root.canonicalize().map_err(|_| "Проверьте папку XML")?,
-            Mutex::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            None,
+            Default::default(),
         );
         if d.0.join("Configuration.xml").is_file() {
             d.config(&d.0)?;
-        } else if d.snapshot(false)?.layout.entries.is_empty() {
+        } else if !d.0.join("Configuration/Configuration.mdo").is_file()
+            && d.snapshot(false)?.layout.entries.is_empty()
+        {
             return Err("Нет Configuration.xml или вложенных расширений".into());
         }
         Ok(d)
+    }
+    pub fn with_index(mut self, dir: &Path) -> Self {
+        self.5 = Some(dir.to_owned());
+        self.1 = Default::default();
+        self
     }
     fn config(&self, root: &Path) -> Result<String> {
         let config = root
@@ -107,22 +135,68 @@ impl Dump {
     }
     // Снимок заменяется после завершения обхода. У параллельных читателей остаётся их версия.
     fn snapshot(&self, reload: bool) -> Result<Arc<Index>> {
-        let mut guard = self.1.lock().map_err(|_| "Индекс недоступен")?;
+        if !reload && let Some(idx) = self.1.lock().map_err(|_| "Индекс недоступен")?.clone()
+        {
+            return Ok(idx);
+        }
+        let _build = self.3.lock().map_err(|_| "Ошибка сборки индекса")?;
+        let mut guard = self.1.lock().map_err(|_| "Индекс недоступен")?.clone();
         if reload || guard.is_none() {
             let (xml, bsl) = files(&self.0)?;
             if self.0.join("Configuration.xml").is_file() {
                 self.config(&self.0)?;
             }
-            let next = Index::build(&self.0, xml, bsl, guard.as_deref())?;
-            *guard = Some(Arc::new(next));
+            let next = Index::build(&self.0, xml, bsl, guard.as_deref(), self.5.as_deref())?;
+            guard = Some(Arc::new(next));
+            *self.1.lock().map_err(|_| "Индекс недоступен")? = guard.clone();
         }
         Ok(guard.as_ref().unwrap().clone())
+    }
+    pub(crate) fn compare(&self, other: &Dump, a: &Value) -> Result<Value> {
+        self.snapshot(false)?
+            .compare(other.snapshot(false)?.as_ref(), a)
+    }
+    fn refresh(&self, a: &Value) -> Result<Value> {
+        let mut status = self.2.lock().map_err(|_| "Ошибка задачи")?;
+        match a["mode"].as_str() {
+            Some("start") if *status != "running" => {
+                *status = "running".into();
+                let dump = self.clone();
+                if std::thread::Builder::new()
+                    .spawn(move || {
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            dump.snapshot(true)
+                        }));
+                        *dump.2.lock().unwrap() = match result {
+                            Ok(Ok(_)) => "done".into(),
+                            Ok(Err(e)) => e,
+                            Err(_) => "failed".into(),
+                        };
+                    })
+                    .is_err()
+                {
+                    *status = "failed".into()
+                }
+            }
+            Some("start" | "status") => {}
+            _ => return Err("Укажите mode start или status".into()),
+        }
+        Ok(json!({"state":if status.is_empty(){"idle"}else{status.as_str()}}))
     }
     pub fn export_docs(&self, out: &Path) -> Result<usize> {
         self.snapshot(false)?.export(out)
     }
     pub(crate) fn call(&self, name: &str, a: &Value) -> Result<Value> {
+        if matches!(name, "diagnostic_report" | "test_report") {
+            return self.6.read(name, a);
+        }
+        if name == "index_refresh" {
+            return self.refresh(a);
+        }
         let index = self.snapshot(name == "reload_dump")?;
+        if insights::local(name) {
+            return index.call(name, a);
+        }
         if matches!(
             name,
             "validate_query_offline"
@@ -142,8 +216,34 @@ impl Dump {
             return Ok(json!(layout.entries));
         }
         let root = layout.select(&self.0, a)?;
+        if name == "search_code" && a["mode"] == "fts" {
+            let cache = index
+                .disk
+                .as_ref()
+                .ok_or("Для fts задайте MCP_1C_INDEX_DIR")?;
+            let hits = cache.search(a, |path| {
+                let p = self.0.join(path);
+                let Some((dir, scope)) = layout.owner(&p) else {
+                    return false;
+                };
+                index.has_module(path)
+                    && (dir == self.0 || scope.is_some())
+                    && a["extension"].as_str().is_none_or(|k| Some(k) == scope)
+                    && match a["namespace"].as_str() {
+                        Some("ext") => scope.is_some(),
+                        Some("base") => scope.is_none(),
+                        _ => true,
+                    }
+            })?;
+            return Ok(layout.annotate(&self.0, hits));
+        }
         if name == "search_code" {
             return Ok(layout.annotate(&self.0, self.search(a, layout, &index.bsl)?));
+        }
+        if root.join("Configuration/Configuration.mdo").is_file()
+            && !root.join("Configuration.xml").is_file()
+        {
+            return index.edt(name, a);
         }
         if !root.join("Configuration.xml").is_file()
             && root == self.0

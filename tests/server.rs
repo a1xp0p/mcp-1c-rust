@@ -1385,3 +1385,417 @@ fn record_write_checks_service_before_post() {
         peer.join().unwrap()
     }
 }
+
+const MODULE: &str = "CommonModules/Demo/Ext/Module.bsl";
+fn demo_v2(f: &Folder) -> Server {
+    f.put("Configuration.xml","<MetaDataObject><Configuration><Properties><Name>Test</Name></Properties></Configuration></MetaDataObject>");
+    f.put("Catalogs/A.xml","<MetaDataObject><Catalog><Properties><Name>A</Name><Type>cfg:CatalogRef.B</Type></Properties></Catalog></MetaDataObject>");
+    f.put("Catalogs/B.xml","<MetaDataObject><Catalog><Properties><Name>B</Name></Properties></Catalog></MetaDataObject>");
+    f.put(
+        MODULE,
+        r#"Процедура Старт()
+    Шаг();
+КонецПроцедуры
+Процедура Шаг()
+    З = Новый Запрос;
+    З.Текст = "ВЫБРАТЬ Т.Код
+    |ИЗ Справочник.Тест КАК Т ГДЕ Т.Код = &Код";
+    Пока Истина Цикл
+        З.Выполнить();
+        // Ложный();
+        Service.EndRun();
+    КонецЦикла;
+КонецПроцедуры"#,
+    );
+    f.put(
+        "CommonModules/Service/Ext/Module.bsl",
+        "Procedure EndRun() Export\nEndProcedure",
+    );
+    Server {
+        dump: Some(Dump::open(&f.0).unwrap()),
+        ..Default::default()
+    }
+}
+#[test]
+fn persistent_v2() {
+    let rt = Runtime::new().unwrap();
+    let f = Folder::new("disk");
+    let d = Folder::new("cache");
+    let _ = demo_v2(&f);
+    let open = || Server {
+        dump: Some(Dump::open(&f.0).unwrap().with_index(&d.0)),
+        ..Default::default()
+    };
+    let search = |s: &Server| {
+        rt.block_on(s.call("search_code", json!({"query":"Выполнить","mode":"fts"})))
+            .unwrap()
+    };
+    let s = open();
+    assert_eq!(search(&s)[0]["path"], MODULE);
+    drop(s);
+    let s = open();
+    let status = rt.block_on(s.call("index_status", json!({}))).unwrap();
+    assert!(status["sqlite_bytes"].as_i64().unwrap() > 0);
+    assert_eq!(status["reused_modules"], 2);
+    assert_eq!(status["reused"], 3);
+    f.put(MODULE, "Procedure Changed()\nEndProcedure");
+    rt.block_on(s.call("reload_dump", json!({}))).unwrap();
+    assert_eq!(search(&s), json!([]));
+    assert_eq!(
+        rt.block_on(s.call("index_status", json!({}))).unwrap()["reused_modules"],
+        1
+    );
+    fs::remove_file(f.0.join(MODULE)).unwrap();
+    rt.block_on(s.call("reload_dump", json!({}))).unwrap();
+    assert_eq!(
+        rt.block_on(s.call("search_code", json!({"mode":"fts","query":"Changed"})))
+            .unwrap(),
+        json!([])
+    );
+}
+#[test]
+fn paths_v2() {
+    let f = Folder::new("paths");
+    let s = demo_v2(&f);
+    let rt = Runtime::new().unwrap();
+    let call = |name: &str, a| rt.block_on(s.call(name, a)).unwrap();
+    let path = call(
+        "find_call_path",
+        json!({"from":"Demo.Старт","to":"Service.EndRun"}),
+    );
+    assert_eq!(path["path"][2]["caller_line"], 11);
+    assert_eq!(
+        call(
+            "find_data_path",
+            json!({"from":"Catalog.A","to":"Catalog.B"})
+        )["path"],
+        json!(["Catalog.A", "Catalog.B"])
+    );
+    assert_eq!(
+        call("impact_analysis", json!({"query":"Catalog.B"}))["object"]["incoming"][0],
+        "Catalog.A"
+    );
+    assert_eq!(
+        call("find_calls_in_loop", json!({"path":MODULE}))["total"],
+        2
+    );
+    assert_eq!(
+        call("code_metrics", json!({"path":MODULE}))["rows"][1]["max_depth"],
+        1
+    );
+    assert_eq!(
+        call("infer_type", json!({"path":MODULE,"query":"З","line":9}))["rows"][0]["type"],
+        "Запрос"
+    );
+    let q = call(
+        "extract_queries",
+        json!({"table":"Справочник.Тест","field":"код"}),
+    );
+    assert_eq!(q["rows"][0]["dependencies"]["parameters"][0], "код");
+    assert_eq!(call("find_usages", json!({"query":"Ложный"}))["total"], 0);
+    assert_eq!(
+        call("go_to_definition", json!({"query":"шаг"}))["rows"][0]["line"],
+        4
+    );
+    assert_eq!(
+        call(
+            "rename_preview",
+            json!({"path":MODULE,"query":"Шаг","replacement":"Шаг2"})
+        )["total"],
+        2
+    );
+    assert!(
+        rt.block_on(s.call("code_metrics", json!({"path":"../test.bsl"})))
+            .is_err()
+    );
+}
+#[test]
+fn sessions_v2() {
+    let f = Folder::new("session");
+    let s = demo_v2(&f);
+    let rt = Runtime::new().unwrap();
+    let call = |name: &str, a| rt.block_on(s.call(name, a));
+    let id = call("analysis_start", json!({})).unwrap()["session"].clone();
+    for n in [
+        "analysis_batch",
+        "delete_record",
+        "execute_query",
+        "reload_dump",
+        "analysis_end",
+    ] {
+        assert!(call("analysis_batch", json!({"session":id,"steps":[{"name":n}]})).is_err())
+    }
+    assert_eq!(
+        call(
+            "analysis_batch",
+            json!({"session":id,"steps":[{"name":"extract_queries"},{"name":"index_status"}]})
+        )
+        .unwrap()["total"],
+        2
+    );
+    assert_eq!(
+        call(
+            "analysis_result",
+            json!({"session":id,"detail":"brief","limit":1})
+        )
+        .unwrap()["rows"][0]["result"]["total"],
+        1
+    );
+    assert_eq!(
+        call("analysis_end", json!({"session":id})).unwrap()["removed"],
+        true
+    );
+    assert!(call("analysis_result", json!({"session":id})).is_err());
+}
+#[test]
+fn edt_v2() {
+    let f = Folder::new("edt");
+    f.put(
+        "src/Configuration/Configuration.mdo",
+        r#"<Configuration uuid="1"><name>Demo</name></Configuration>"#,
+    );
+    f.put("src/Catalogs/Example/Example.mdo",r#"<Catalog uuid="2"><name>Example</name><attributes><name>Test</name></attributes></Catalog>"#);
+    f.put(
+        "src/Catalogs/Example/ObjectModule.bsl",
+        "Procedure Hello()\nEndProcedure",
+    );
+    let s = Server {
+        dump: Some(Dump::open(&f.0).unwrap()),
+        ..Default::default()
+    };
+    let rt = Runtime::new().unwrap();
+    let call = |name: &str, a| rt.block_on(s.call(name, a)).unwrap();
+    assert_eq!(call("get_configuration_info", json!({}))["name"], "Demo");
+    assert_eq!(
+        call(
+            "get_object_structure",
+            json!({"object_type":"Catalog","object_name":"Example"})
+        )["name"],
+        "Example"
+    );
+    let obj = call("object_dossier", json!({"query":"Catalog.Example"}));
+    assert_eq!(obj["fields"][0]["name"], "Test");
+    assert_eq!(obj["modules"][0], "Catalogs/Example/ObjectModule.bsl");
+}
+#[test]
+fn compare_and_log_v2() {
+    let f = Folder::new("one");
+    let g = Folder::new("two");
+    let mut s = Server::default();
+    s.bases.insert("one".into(), demo_v2(&f));
+    s.bases.insert("two".into(), demo_v2(&g));
+    g.put(MODULE, "//changed");
+    let rt = Runtime::new().unwrap();
+    let call = |name: &str, a| rt.block_on(s.call(name, a)).unwrap();
+    assert_eq!(
+        call(
+            "compare_configurations",
+            json!({"base":"one","other":"two"})
+        )["rows"][0]["key"],
+        MODULE
+    );
+    assert_eq!(
+        call(
+            "analyze_log",
+            json!({"base":"two","content":"00:01.123456-123,TLOCK,1,abc\n00:02.123456-111,TLOCK,1,xyz"})
+        )["rows"][0]["duration_total"],
+        234
+    );
+}
+
+#[test]
+fn refresh_and_flow_v2() {
+    let f = Folder::new("refresh");
+    let s = demo_v2(&f);
+    let rt = Runtime::new().unwrap();
+    let call = |name: &str, a| rt.block_on(s.call(name, a)).unwrap();
+    assert_eq!(call("index_status", json!({}))["modules"], 2);
+    f.put(
+        "CommonModules/Added/Ext/Module.bsl",
+        "Procedure A()\nTry\nExcept\nEndTry;\nReturn;\nX=2;\nEndProcedure",
+    );
+    call("index_refresh", json!({"mode":"start"}));
+    for _ in 0..200 {
+        if call("index_refresh", json!({"mode":"status"}))["state"] != "running" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10))
+    }
+    assert_eq!(
+        call("index_refresh", json!({"mode":"status"}))["state"],
+        "done"
+    );
+    assert_eq!(call("index_status", json!({}))["modules"], 3);
+    let result = call(
+        "analyze_flow",
+        json!({"path":"CommonModules/Added/Ext/Module.bsl","query":"A"}),
+    );
+    assert_eq!(result["rows"][0]["kind"], "empty_except");
+    assert_eq!(result["rows"][2]["kind"], "possibly_unreachable");
+}
+#[test]
+fn git_v2() {
+    let f = Folder::new("git");
+    let s = demo_v2(&f);
+    let git = |args: &[&str]| {
+        let r = Command::new("git")
+            .current_dir(&f.0)
+            .args([
+                "-c",
+                "user.name=Tester",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgSign=false",
+                "-c",
+                "core.hooksPath=disabled",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    };
+    git(&["init"]);
+    git(&["add", MODULE]);
+    git(&["commit", "-m", "Demo"]);
+    let rt = Runtime::new().unwrap();
+    let call = |name: &str| {
+        rt.block_on(s.call(name, json!({"path":MODULE,"limit":1})))
+            .unwrap()
+    };
+    assert!(
+        call("git_history")["lines"][0]
+            .as_str()
+            .unwrap()
+            .contains("Demo")
+    );
+    assert!(
+        call("git_blame")["lines"][0]
+            .as_str()
+            .unwrap()
+            .contains("Tester")
+    );
+    f.put(MODULE, "Procedure Changed()\nEndProcedure");
+    assert!(call("review_changes")["total"].as_u64().unwrap() > 0)
+}
+#[test]
+fn configured_reports_v2() {
+    let f = Folder::new("reports");
+    let _ = demo_v2(&f);
+    f.put("report.sarif",r#"{"runs":[{"results":[{"ruleId":"Example","level":"error","message":{"text":"bad"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"Test.bsl"},"region":{"startLine":8}}}]}]}]}"#);
+    f.put("report.xml",r#"<testsuite><testcase name="Ok"/><testcase name="Fail"><failure message="bad"/></testcase></testsuite>"#);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mcp-1c-rust"))
+        .args(["--stdio", "--no-mcp-env", "--dump"])
+        .arg(&f.0)
+        .arg("--sarif")
+        .arg(f.0.join("report.sarif"))
+        .arg("--junit")
+        .arg(f.0.join("report.xml"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    for name in ["diagnostic_report", "test_report"] {
+        writeln!(input,"{}",json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":{}}})).unwrap();
+    }
+    drop(input);
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("Example") && text.contains("Fail"), "{text}");
+}
+
+#[test]
+fn http_queries_v2() {
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", socket.local_addr().unwrap());
+    let peer = std::thread::spawn(move || {
+        for n in [1, 1, 2] {
+            let (mut stream, _) = socket.accept().unwrap();
+            let mut input = BufReader::new(&stream);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert!(input.read_line(&mut head).unwrap() > 0)
+            }
+            assert!(head.starts_with("POST /query "));
+            let size = head
+                .to_lowercase()
+                .lines()
+                .find_map(|s| {
+                    s.strip_prefix("content-length: ")
+                        .map(|v| v.parse::<usize>().unwrap())
+                })
+                .unwrap();
+            let mut bytes = vec![0; size];
+            input.read_exact(&mut bytes).unwrap();
+            let args: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(args["limit"], 100);
+            assert_eq!(args["query"], format!("SELECT {n}"));
+            let body = json!({"rows":[[n]]}).to_string();
+            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+        }
+    });
+    let s = Server {
+        online: Some(Connection::new(&url, "".into(), "".into()).unwrap()),
+        ..Default::default()
+    };
+    let rt = Runtime::new().unwrap();
+    assert!(
+        rt.block_on(s.call("benchmark_query", json!({"query":"SELECT 1; SELECT 2"})))
+            .is_err()
+    );
+    let b = rt
+        .block_on(s.call("benchmark_query", json!({"query":"SELECT 1"})))
+        .unwrap();
+    assert_eq!(b["row_count"], 1);
+    let c = rt
+        .block_on(s.call(
+            "compare_query_results",
+            json!({"query":"SELECT 1","other":"SELECT 2"}),
+        ))
+        .unwrap();
+    assert_eq!(c["equal_rows"], false);
+    assert_eq!(c["first_difference"], 0);
+    peer.join().unwrap()
+}
+#[test]
+fn forms_and_extensions_v2() {
+    let f = Folder::new("forms");
+    let s = demo_v2(&f);
+    let path = "Catalogs/A/Forms/Main/Ext/Form.xml";
+    f.put(
+        path,
+        r#"<Form><Events><Event name="OnOpen">Start</Event></Events></Form>"#,
+    );
+    f.put(
+        "Catalogs/A/Forms/Main/Ext/Form/Module.bsl",
+        "Procedure Start()\nEndProcedure",
+    );
+    f.put(
+        "Extensions/Fix/CommonModules/Demo/Ext/Module.bsl",
+        "Procedure Fix()\nEndProcedure",
+    );
+    let rt = Runtime::new().unwrap();
+    let call = |name: &str, a| rt.block_on(s.call(name, a)).unwrap();
+    assert_eq!(
+        call("get_form_handlers", json!({"path":path}))["events"][0]["definitions"][0]["line"],
+        1
+    );
+    let result = call("compare_extensions", json!({"extension":"Fix"}));
+    assert!(
+        result["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["key"] == MODULE && r["change"] == "changed")
+    );
+    assert!(
+        call(
+            "compare_modules",
+            json!({"path":MODULE,"other":"Catalogs/A/Forms/Main/Ext/Form/Module.bsl"})
+        )["total"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+}

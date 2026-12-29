@@ -73,6 +73,9 @@ pub fn run(skip: usize) -> Result<(), String> {
     let mut access = String::new();
     let mut base = setting("MCP_1C_BASE_URL");
     let mut user = setting("MCP_1C_USER");
+    let mut sarif = String::new();
+    let mut junit = String::new();
+    let mut index_dir = setting("MCP_1C_INDEX_DIR");
     let mut dump = setting("MCP_1C_DUMP");
     while let Some(k) = args.next() {
         let slot = match k.as_str() {
@@ -117,6 +120,9 @@ pub fn run(skip: usize) -> Result<(), String> {
                 memory_write = true;
                 continue;
             }
+            "--sarif" => &mut sarif,
+            "--junit" => &mut junit,
+            "--index-dir" => &mut index_dir,
             "--dump" => &mut dump,
             "--help" | "-h" => {
                 crate::help::help();
@@ -271,6 +277,24 @@ pub fn run(skip: usize) -> Result<(), String> {
     #[cfg(feature = "project")]
     if !project.is_empty() {
         server.project = Some(crate::project::Project::open(Path::new(&project))?)
+    }
+    if !index_dir.is_empty() {
+        let configure = |s: &mut Server| {
+            if let Some(d) = s.dump.take() {
+                s.dump = Some(d.with_index(Path::new(&index_dir)))
+            }
+        };
+        configure(&mut server);
+        for s in server.bases.values_mut() {
+            configure(s)
+        }
+    }
+    if !sarif.is_empty() || !junit.is_empty() {
+        let d = server
+            .dump
+            .as_mut()
+            .ok_or("Для отчётов укажите --dump одной базы")?;
+        d.6 = crate::reports::Reports::open(&sarif, &junit)?;
     }
     if !memory_dir.is_empty() {
         if server.bases.is_empty() {

@@ -12,18 +12,21 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+mod subscriptions;
 mod workspace;
 type Key = (String, String);
 pub struct Index {
     root: PathBuf,
     pub disk: Option<cache::Cache>,
     pub elapsed: u128,
-    graph: std::sync::OnceLock<analysis::Graph>,
+    definitions: std::sync::OnceLock<analysis::Definitions>,
+    graph: std::sync::OnceLock<Result<analysis::Graph>>,
     pub layout: Layout,
     pub xml: Vec<PathBuf>,
     pub bsl: Vec<PathBuf>,
     cache: BTreeMap<PathBuf, ([u8; 32], Arc<Value>)>,
     objects: Vec<Value>,
+    object_stamps: BTreeMap<PathBuf, String>,
     lookup: BTreeMap<Key, Vec<usize>>,
     incoming: BTreeMap<Key, BTreeSet<String>>,
     modules: BTreeMap<String, PathBuf>,
@@ -185,9 +188,31 @@ fn extract(data: &str) -> Result<Value> {
         .filter_map(|n| n.text().map(|t| (n.tag_name().name(), t.trim())))
         .filter(|(_, t)| !t.is_empty())
         .collect();
-    Ok(
-        json!({"kind":obj.tag_name().name(),"name":field(p,"Name"),"guid":obj.attribute("uuid"),"synonym":synonym(p),"comment":field(p,"Comment"),"fields":fields,"children":children,"references":refs,"movements":movements,"handler":field(p,"Handler")}),
-    )
+    let mut item = json!({"kind":obj.tag_name().name(),"name":field(p,"Name"),"guid":obj.attribute("uuid"),"synonym":synonym(p),"comment":field(p,"Comment"),"fields":fields,"children":children,"references":refs,"movements":movements,"handler":field(p,"Handler")});
+    let tag = match obj.tag_name().name() {
+        "EventSubscription" => {
+            item["event"] = json!(field(p, "Event"));
+            "Source"
+        }
+        "DefinedType" => "Type",
+        _ => return Ok(item),
+    };
+    item["sources"] = json!(
+        child(p, tag)
+            .into_iter()
+            .flat_map(|n| n.descendants())
+            .filter(Node::is_text)
+            .filter_map(|n| n.text())
+            .map(|v| v
+                .trim()
+                .rsplit(':')
+                .next()
+                .unwrap_or_default()
+                .to_lowercase())
+            .filter(|v| !v.is_empty())
+            .collect::<Vec<_>>()
+    );
+    Ok(item)
 }
 fn page(rows: Vec<Value>, a: &Value) -> Value {
     let offset = a["offset"].as_u64().unwrap_or(0) as usize;
@@ -197,24 +222,26 @@ fn page(rows: Vec<Value>, a: &Value) -> Value {
 impl Index {
     pub fn build(
         root: &Path,
-        xml: Vec<PathBuf>,
-        bsl: Vec<PathBuf>,
+        inventory: dump::Inventory,
         old: Option<&Self>,
         dir: Option<&Path>,
+        verify: bool,
     ) -> Result<Self> {
-        let start = std::time::Instant::now();
+        let dump::Inventory { xml, bsl, stamps } = inventory;
         let mut disk = dir.map(|p| cache::Cache::open(root, p)).transpose()?;
         let layout = Layout::discover(root, &xml)?;
         let mut idx = Self {
             root: root.to_owned(),
             disk: None,
             elapsed: 0,
+            definitions: Default::default(),
             graph: Default::default(),
             layout,
             xml,
             bsl,
             cache: BTreeMap::new(),
             objects: vec![],
+            object_stamps: BTreeMap::new(),
             lookup: BTreeMap::new(),
             incoming: BTreeMap::new(),
             modules: BTreeMap::new(),
@@ -248,38 +275,64 @@ impl Index {
             {
                 continue;
             }
-            let Ok(data) = read(path) else {
-                idx.errors.push(rel(root, path));
-                continue;
-            };
-            // Проверяем содержимое даже при совпадении даты и размера файла.
-            let hash: [u8; 32] = Sha256::digest(data.as_bytes()).into();
-            let part = if let Some(c) = &disk {
-                let path_id = rel(root, path);
-                if let Some(v) = c.load::<Value>(&path_id, &hash)? {
-                    idx.reused += 1;
-                    Arc::new(v)
-                } else if let Ok(v) = extract(&data) {
-                    c.save(&path_id, &hash, &v, None)?;
-                    Arc::new(v)
-                } else {
-                    idx.errors.push(path_id);
+            let path_id = rel(root, path);
+            let stamp = stamps.get(path).map(String::as_str);
+            let (hash, part) = if !verify
+                && let Some(c) = &mut disk
+                && let Some((hash, v)) = c.unchanged::<Value>(&path_id, stamp)?
+            {
+                if v == "spreadsheet" {
                     continue;
                 }
-            } else if let Some((_, prior)) = old
-                .and_then(|i| i.cache.get(path))
-                .filter(|(h, _)| *h == hash)
-            {
+                c.fast_xml += 1;
                 idx.reused += 1;
-                prior.clone()
+                (hash, Arc::new(v))
             } else {
-                match extract(&data) {
-                    Ok(v) => Arc::new(v),
+                let data = match dump::read_index_file(
+                    path,
+                    local.starts_with("Reports/") && local.ends_with("/Ext/Template.xml"),
+                ) {
+                    Ok(Some(data)) => data,
+                    Ok(None) => {
+                        if let Some(c) = &disk {
+                            c.save(&path_id, &[0; 32], stamp, &"spreadsheet", None)?;
+                        }
+                        continue;
+                    }
                     Err(_) => {
                         idx.errors.push(rel(root, path));
                         continue;
                     }
-                }
+                };
+
+                let hash: [u8; 32] = Sha256::digest(data.as_bytes()).into();
+                let part = if let Some(c) = &disk {
+                    if let Some(v) = c.load::<Value>(&path_id, &hash, stamp)? {
+                        idx.reused += 1;
+                        Arc::new(v)
+                    } else if let Ok(v) = extract(&data) {
+                        c.save(&path_id, &hash, stamp, &v, None)?;
+                        Arc::new(v)
+                    } else {
+                        idx.errors.push(path_id);
+                        continue;
+                    }
+                } else if let Some((_, prior)) = old
+                    .and_then(|i| i.cache.get(path))
+                    .filter(|(h, _)| *h == hash)
+                {
+                    idx.reused += 1;
+                    prior.clone()
+                } else {
+                    match extract(&data) {
+                        Ok(v) => Arc::new(v),
+                        Err(_) => {
+                            idx.errors.push(rel(root, path));
+                            continue;
+                        }
+                    }
+                };
+                (hash, part)
             };
             idx.cache.insert(path.clone(), (hash, part.clone()));
             if let Some(role) = local
@@ -306,6 +359,9 @@ impl Index {
             }
             if s(&part["name"]).is_empty() {
                 continue;
+            }
+            if let Some(mark) = stamp {
+                idx.object_stamps.insert(path.clone(), mark.to_owned());
             }
             let mut item = (*part).clone();
             let mut id = format!("{}.{}", s(&item["kind"]), s(&item["name"]));
@@ -365,12 +421,18 @@ impl Index {
             idx.objects.push(item);
         }
         if let Some(c) = &mut disk {
-            let mut graph = analysis::Graph::default();
             for (path, p) in &idx.modules {
                 let scope = idx.layout.owner(p).and_then(|(_, k)| k).unwrap_or_default();
+                let mark = stamps.get(p).map(|v| format!("{v}:{scope}"));
+                let stamp = mark.as_deref();
+                if !verify && c.reuse_module(path, scope, stamp, None)? {
+                    c.reused += 1;
+                    c.fast_modules += 1;
+                    continue;
+                }
                 let Ok(text) = read(p) else {
                     idx.errors.push(path.clone());
-                    graph.add(path, scope, Err(String::new()));
+                    c.module_errors.push((path.clone(), scope.to_owned()));
                     continue;
                 };
                 let hash = Sha256::new()
@@ -378,22 +440,36 @@ impl Index {
                     .chain_update([0])
                     .chain_update(&text)
                     .finalize();
-                if let Some(g) = c.load(path, &hash)? {
-                    graph.merge(g);
+                if c.reuse_module(path, scope, stamp, Some(&hash))? {
                     c.reused += 1
                 } else {
                     let mut g = analysis::Graph::default();
                     g.add(path, scope, Ok(text.clone()));
-                    c.save(path, &hash, &g, Some(&text))?;
-                    graph.merge(g);
+                    c.save_module(path, scope, stamp, &hash, &g, &text)?;
                 }
             }
             c.finish()?;
-            idx.graph.set(graph).ok();
             idx.disk = disk;
         }
-        idx.elapsed = start.elapsed().as_millis();
+
         Ok(idx)
+    }
+
+    pub fn object_file(&self, target: &str, scope: &str) -> Option<(&PathBuf, &[u8; 32])> {
+        let ids = self.lookup.get(&(scope.to_owned(), key(target)))?;
+        let mut hits = ids
+            .iter()
+            .map(|&id| &self.objects[id])
+            .filter(|v| v["object"] == target);
+        let path = self.root.join(hits.next()?["path"].as_str()?);
+        if hits.next().is_some() {
+            return None;
+        }
+        let path = &self.xml[self.xml.binary_search(&path).ok()?];
+        if dump::stamp(&path.symlink_metadata().ok()?).as_ref()? != self.object_stamps.get(path)? {
+            return None;
+        }
+        Some((path, &self.cache.get(path)?.0))
     }
 
     fn dossier(&self, item: &Value) -> Value {
@@ -437,6 +513,27 @@ impl Index {
         }
         let q = key(s(&a["query"]));
         match name {
+            "go_to_definition" if a.get("path").is_none() => {
+                if let Some(cache) = &self.disk {
+                    return cache.definitions(a, scope);
+                }
+                let defs = self.definitions.get_or_init(|| {
+                    if let Some(Ok(graph)) = self.graph.get() {
+                        return analysis::Definitions::from_graph(graph);
+                    }
+                    let mut defs = analysis::Definitions::default();
+                    for (path, p) in &self.modules {
+                        let scope = self
+                            .layout
+                            .owner(p)
+                            .and_then(|(_, k)| k)
+                            .unwrap_or_default();
+                        defs.add(path, scope, read(p));
+                    }
+                    defs
+                });
+                return Ok(defs.query(a, scope));
+            }
             n if insights::local(n) && !matches!(n, "find_call_path" | "find_dead_code") => {
                 return self.workspace(name, a);
             }
@@ -453,7 +550,9 @@ impl Index {
                 return self
                     .graph
                     .get_or_init(|| {
-                        // Полный обход BSL нужен только для иерархии вызовов. reload_dump создаёт новый снимок.
+                        if let Some(cache) = &self.disk {
+                            return cache.graph();
+                        }
                         let mut graph = analysis::Graph::default();
                         for (path, p) in &self.modules {
                             graph.add(
@@ -465,14 +564,27 @@ impl Index {
                                 read(p),
                             )
                         }
-                        graph
+                        Ok(graph)
                     })
+                    .as_ref()
+                    .map_err(Clone::clone)?
                     .dispatch(name, a);
             }
             "index_status" => {
-                return Ok(
-                    json!({"sqlite_bytes":self.disk.as_ref().and_then(cache::Cache::bytes),"persistent":self.disk.is_some(),"elapsed_ms":self.elapsed,"reused_modules":self.disk.as_ref().map(|c|c.reused),"objects":self.objects.len(),"modules":self.modules.len(),"parsed_files":self.cache.len(),"reused":self.reused,"errors":page(self.errors.iter().map(|t|json!(t)).collect(),a)}),
-                );
+                return Ok(json!({
+                     "persistent":self.disk.is_some(),
+                     "graph_loaded":self.graph.get().is_some_and(Result::is_ok),
+                     "sqlite_bytes":self.disk.as_ref().and_then(cache::Cache::bytes),
+                     "elapsed_ms":self.elapsed,
+                     "objects":self.objects.len(),
+                     "modules":self.modules.len(),
+                     "parsed_files":self.cache.len(),
+                     "unchanged_xml":self.disk.as_ref().map(|c|c.fast_xml),
+                     "unchanged_modules":self.disk.as_ref().map(|c|c.fast_modules),
+                     "reused":self.reused,
+                     "reused_modules":self.disk.as_ref().map(|c|c.reused),
+                     "errors":page(self.errors.iter().map(|t|json!(t)).collect(),a)
+                }));
             }
             "read_module" => {
                 let path = self

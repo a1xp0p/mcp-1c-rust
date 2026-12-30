@@ -248,7 +248,7 @@ fn xml_and_search() {
                     json!({"mode":"exact","query":"пример","offset":1})
                 )
                 .await
-                .unwrap()[0]["line"],
+                .unwrap()["rows"][0]["line"],
             3
         );
         assert!(
@@ -343,7 +343,7 @@ fn ranking_and_method_scope() {
             )
             .await
             .unwrap();
-        assert_eq!(hits[0]["method"], "Three");
+        assert_eq!(hits["rows"][0]["method"], "Three");
         let hits = server
             .call(
                 "search_code",
@@ -351,8 +351,8 @@ fn ranking_and_method_scope() {
             )
             .await
             .unwrap();
-        assert_eq!(hits.as_array().unwrap().len(), 1);
-        assert_eq!(hits[0]["method"], "Three");
+        assert_eq!(hits["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(hits["rows"][0]["method"], "Three");
         let prompts = mcp_1c_rust::rpc::handle(
             &server,
             json!({"jsonrpc":"2.0","id":9,"method":"prompts/list"}),
@@ -500,8 +500,8 @@ fn nested_extensions_and_form_details() {
             .call("search_code", json!({"query":"marker","namespace":"ext"}))
             .await
             .unwrap();
-        assert_eq!(hits.as_array().unwrap().len(), 2);
-        assert_ne!(hits[0]["extension"], hits[1]["extension"]);
+        assert_eq!(hits["rows"].as_array().unwrap().len(), 2);
+        assert_ne!(hits["rows"][0]["extension"], hits["rows"][1]["extension"]);
         let hits = server
             .call(
                 "search_code",
@@ -509,7 +509,7 @@ fn nested_extensions_and_form_details() {
             )
             .await
             .unwrap();
-        assert_eq!(hits.as_array().unwrap().len(), 1);
+        assert_eq!(hits["rows"].as_array().unwrap().len(), 1);
         let args = json!({"object_type":"Catalog","object_name":"Goods","extension":key});
         let form = server
             .call("get_form_structure", args.clone())
@@ -1431,16 +1431,28 @@ fn persistent_v2() {
             .unwrap()
     };
     let s = open();
-    assert_eq!(search(&s)[0]["path"], MODULE);
+    assert_eq!(search(&s)["rows"][0]["path"], MODULE);
     drop(s);
     let s = open();
     let status = rt.block_on(s.call("index_status", json!({}))).unwrap();
     assert!(status["sqlite_bytes"].as_i64().unwrap() > 0);
     assert_eq!(status["reused_modules"], 2);
+    let first = rt
+        .block_on(s.call(
+            "search_code",
+            json!({"mode":"fts","query":"Procedure","limit":1}),
+        ))
+        .unwrap();
+    assert_eq!(first["has_more"], false);
+    assert_eq!(
+        rt.block_on(s.call("go_to_definition", json!({"query":"endrun"})))
+            .unwrap()["rows"][0]["method"],
+        "EndRun"
+    );
     assert_eq!(status["reused"], 3);
     f.put(MODULE, "Procedure Changed()\nEndProcedure");
     rt.block_on(s.call("reload_dump", json!({}))).unwrap();
-    assert_eq!(search(&s), json!([]));
+    assert_eq!(search(&s)["rows"], json!([]));
     assert_eq!(
         rt.block_on(s.call("index_status", json!({}))).unwrap()["reused_modules"],
         1
@@ -1449,7 +1461,7 @@ fn persistent_v2() {
     rt.block_on(s.call("reload_dump", json!({}))).unwrap();
     assert_eq!(
         rt.block_on(s.call("search_code", json!({"mode":"fts","query":"Changed"})))
-            .unwrap(),
+            .unwrap()["rows"],
         json!([])
     );
 }
@@ -1927,4 +1939,278 @@ fn offline_workflows() {
     ] {
         assert!(call(args).is_err())
     }
+}
+
+#[test]
+fn subscription_sources_and_cycles() {
+    let f = Folder::new("subscriptions");
+    let server = demo_v2(&f);
+    for (name, src) in [
+        ("All", "CatalogObject"),
+        ("Direct", "CatalogObject.A"),
+        ("Manager", "CatalogManager.A"),
+        ("ManagerAll", "CatalogManager"),
+        ("WrongManager", "DocumentManager"),
+        ("OtherManager", "CatalogManager.B"),
+        ("Nested", "DefinedType.Outer"),
+        ("Wrong", "DocumentObject"),
+        ("Other", "CatalogObject.B"),
+    ] {
+        f.put(&format!("EventSubscriptions/{name}.xml"),&format!("<MetaDataObject><EventSubscription><Properties><Name>{name}</Name><Source><TypeSet>cfg:{src}</TypeSet></Source><Event>BeforeWrite</Event><Handler>cfg:CatalogObject.A</Handler></Properties></EventSubscription></MetaDataObject>"));
+    }
+    for (name, src) in [("Inner", "CatalogObject.A"), ("Outer", "DefinedType.Inner")] {
+        f.put(&format!("DefinedTypes/{name}.xml"),&format!("<MetaDataObject><DefinedType><Properties><Name>{name}</Name><Type><Type>cfg:{src}</Type><TypeSet>cfg:DefinedType.Outer</TypeSet></Type></Properties></DefinedType></MetaDataObject>"));
+    }
+    let rt = Runtime::new().unwrap();
+    for a in [
+        json!({"name":"A"}),
+        json!({"name":"a","object_type":"Catalog"}),
+    ] {
+        let rows = rt
+            .block_on(server.call("find_event_subscriptions", a))
+            .unwrap();
+        assert_eq!(
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .map(|r| &r["name"])
+                .collect::<Vec<_>>(),
+            ["All", "Direct", "Manager", "ManagerAll", "Nested"]
+        );
+    }
+}
+#[test]
+fn search_continuation_and_index_refresh() {
+    let f = Folder::new("continuation");
+    let server = demo_v2(&f);
+    let rt = Runtime::new().unwrap();
+    let call = |name: &str, a| rt.block_on(server.call(name, a)).unwrap();
+    let data = (0..51)
+        .map(|i| format!("Procedure Foo{i}()\n    marker = alpha;\nEndProcedure\n"))
+        .collect::<String>();
+    f.put(MODULE, &data);
+    for mut args in [
+        json!({"mode":"exact","query":"marker"}),
+        json!({"mode":"regex","query":"marker"}),
+        json!({"query":"marker"}),
+        json!({"mode":"all_of","terms":["marker","alpha"]}),
+    ] {
+        let first = call("search_code", args.clone());
+        assert_eq!(first["rows"].as_array().unwrap().len(), 50);
+        assert_eq!(first["has_more"], true);
+        assert_eq!(first["next_offset"], 50);
+        args["offset"] = first["next_offset"].clone();
+        let last = call("search_code", args.clone());
+        assert_eq!(last["rows"][0]["line"], 152);
+        assert_eq!(last["has_more"], false);
+        assert!(last["next_offset"].is_null());
+        args["offset"] = json!(1);
+        assert_eq!(call("search_code", args)["has_more"], false);
+    }
+    let find = || call("go_to_definition", json!({"query":"foo1"}));
+    assert_eq!(find()["rows"][0]["method"], "Foo1");
+    f.put(MODULE, "Procedure Other()\nEndProcedure");
+    assert_eq!(find()["total"], 1);
+    call("reload_dump", json!({}));
+    assert_eq!(find()["total"], 0);
+}
+
+#[test]
+fn report_index_distinguishes_spreadsheet_and_schema() {
+    let f = Folder::new("sheet");
+    let server = demo_v2(&f);
+    f.put("Reports/Test/Templates/Sheet/Ext/Template.xml","\u{feff}<?xml version=\"1.0\"?>\n<document xmlns=\"http://v8.1c.ru/8.2/data/spreadsheet\"/>");
+    f.put(
+        "Reports/Test/Templates/Schema/Ext/Template.xml",
+        "<DataCompositionSchema><dataSet><name>Test</name></dataSet></DataCompositionSchema>",
+    );
+    let status = Runtime::new()
+        .unwrap()
+        .block_on(server.call("index_status", json!({})))
+        .unwrap();
+    assert_eq!(status["parsed_files"], 4);
+    assert_eq!(status["errors"]["total"], 0);
+}
+
+#[test]
+fn sqlite_restart_delta_and_full_verification() {
+    let rt = Runtime::new().unwrap();
+    let f = Folder::new("delta");
+    let d = Folder::new("delta-cache");
+    drop(demo_v2(&f));
+    let open = || Server {
+        dump: Some(Dump::open(&f.0).unwrap().with_index(&d.0)),
+        ..Default::default()
+    };
+    let status = |s: &Server| rt.block_on(s.call("index_status", json!({}))).unwrap();
+    let hits = |s: &Server, q: &str| {
+        rt.block_on(s.call("search_code", json!({"query":q,"mode":"fts"})))
+            .unwrap()["rows"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(status(&open())["unchanged_modules"], 0);
+    // Совместимость с предыдущей схемой v3 без меток.
+    let file = fs::read_dir(&d.0)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|p| {
+            p.file_name().unwrap().to_string_lossy().starts_with("v3-")
+                && p.extension().is_some_and(|ext| ext == "sqlite")
+        })
+        .unwrap();
+    rusqlite::Connection::open(file)
+        .unwrap()
+        .execute_batch("DROP TABLE stamps;")
+        .unwrap();
+    let migrated = status(&open());
+    assert_eq!(migrated["unchanged_xml"], 0);
+    assert_eq!(migrated["reused"], 3);
+    assert_eq!(migrated["reused_modules"], 2);
+    let warm = status(&open());
+    assert_eq!(warm["unchanged_xml"], 3);
+    assert_eq!(warm["unchanged_modules"], 2);
+
+    f.put("Catalogs/A.xml","<MetaDataObject><Catalog><Properties><Name>NewName</Name></Properties></Catalog></MetaDataObject>");
+    f.put(MODULE, "Procedure Alpha()\nEndProcedure");
+    let server = open();
+    let delta = status(&server);
+    assert_eq!(delta["unchanged_xml"], 2);
+    assert_eq!(delta["reused"], 2);
+    assert_eq!(delta["unchanged_modules"], 1);
+    assert_eq!(delta["reused_modules"], 1);
+    assert_eq!(hits(&server, "Alpha"), 1);
+    assert_eq!(hits(&server, "Выполнить"), 0);
+    assert_eq!(
+        rt.block_on(server.call("find_object", json!({"query":"NewName"})))
+            .unwrap()["total"],
+        1
+    );
+
+    let path = f.0.join(MODULE);
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    f.put(MODULE, "Procedure Bravo()\nEndProcedure");
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    rt.block_on(server.call("reload_dump", json!({}))).unwrap();
+    assert_eq!(status(&server)["unchanged_modules"], 0);
+    assert_eq!(hits(&server, "Alpha"), 0);
+    assert_eq!(hits(&server, "Bravo"), 1);
+    drop(server);
+    fs::rename(&path, f.0.join("Moved.bsl")).unwrap();
+    fs::remove_file(f.0.join("Catalogs/A.xml")).unwrap();
+    let server = open();
+    assert_eq!(status(&server)["parsed_files"], 2);
+    assert_eq!(hits(&server, "Bravo"), 1);
+    assert_eq!(
+        rt.block_on(server.call("go_to_definition", json!({"query":"Bravo"})))
+            .unwrap()["rows"][0]["path"],
+        "Moved.bsl"
+    );
+}
+
+#[test]
+fn lazy_graph_uses_its_own_sqlite_snapshot() {
+    let rt = Runtime::new().unwrap();
+    let f = Folder::new("lazy");
+    let d = Folder::new("graph-cache");
+    let memory = demo_v2(&f);
+    let open = || Server {
+        dump: Some(Dump::open(&f.0).unwrap().with_index(&d.0)),
+        ..Default::default()
+    };
+    let call = |s: &Server, name: &str, a| rt.block_on(s.call(name, a)).unwrap();
+    let loaded = |s: &Server| call(s, "index_status", json!({}))["graph_loaded"].clone();
+    let calls = |s: &Server| call(s, "method_calls", json!({"query":"Шаг"}));
+    let def = |s: &Server| call(s, "go_to_definition", json!({"query":"шаг"}));
+    let expected = calls(&memory);
+    assert_eq!(expected["total"], 1);
+    // Старый кеш v3 не содержит отдельных таблиц объявлений.
+    let initial = open();
+    assert_eq!(loaded(&initial), false);
+    drop(initial);
+    let db = fs::read_dir(&d.0)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name().unwrap().to_string_lossy().starts_with("v3-")
+                && p.extension().is_some_and(|ext| ext == "sqlite")
+        })
+        .unwrap();
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .execute_batch("DROP TABLE declarations; DROP TABLE graph_modules;")
+        .unwrap();
+    let first = open();
+    assert_eq!(def(&first), def(&memory));
+    assert_eq!(loaded(&first), false);
+    f.put(MODULE, "Procedure Replacement()\nEndProcedure");
+    let second = open();
+    assert_eq!(def(&second)["total"], 0);
+    assert_eq!(loaded(&second), false);
+    assert_eq!(def(&first)["total"], 1);
+    assert_eq!(calls(&first), expected);
+    assert_eq!(loaded(&first), true);
+    for (tool, args) in [
+        (
+            "find_call_path",
+            json!({"from":"Demo.Старт","to":"Service.EndRun"}),
+        ),
+        ("find_dead_code", json!({})),
+    ] {
+        assert_eq!(call(&first, tool, args.clone()), call(&memory, tool, args));
+    }
+    assert_eq!(calls(&first), expected);
+    assert_eq!(calls(&second)["total"], 0);
+    call(&first, "reload_dump", json!({}));
+    assert_eq!(loaded(&first), false);
+    assert_eq!(def(&first)["total"], 0);
+    assert_eq!(calls(&first)["total"], 0);
+}
+
+#[test]
+fn metadata_sections_survive_restart_and_refresh() {
+    let rt = Runtime::new().unwrap();
+    let dir = Folder::new("section-db");
+    let f = Folder::new("section-a");
+    let other = Folder::new("section-b");
+    let populate = |root: &Folder, name: &str| {
+        demo_v2(root);
+        root.put("Catalogs/A.xml",&format!("<MetaDataObject><Catalog><Properties><Name>A</Name></Properties><ChildObjects><Attribute><Properties><Name>First</Name></Properties></Attribute><Attribute><Properties><Name>{name}</Name></Properties></Attribute><TabularSection><Properties><Name>Items</Name></Properties><ChildObjects><Attribute><Properties><Name>Amount</Name></Properties></Attribute></ChildObjects></TabularSection></ChildObjects></Catalog></MetaDataObject>"));
+    };
+    populate(&f, "Second");
+    populate(&other, "Different");
+    let open = |root: &Folder| Server {
+        dump: Some(Dump::open(&root.0).unwrap().with_index(&dir.0)),
+        ..Default::default()
+    };
+    let call = |s: &Server, name: &str, a| rt.block_on(s.call(name, a)).unwrap();
+    let args = json!({"kind":"object","object_type":"Catalog","name":"A","section":"attributes","offset":1,"limit":1});
+    let read = |s: &Server| call(s, "metadata_summary", args.clone());
+    let first = read(&open(&f));
+    assert_eq!(first["total"], 2);
+    assert_eq!(first["attributes"][0]["name"], "Second");
+    assert_eq!(read(&open(&other))["attributes"][0]["name"], "Different");
+    let server = open(&f);
+    assert_eq!(read(&server), first);
+    let parts = call(
+        &server,
+        "get_object_structure",
+        json!({"object_type":"Catalog","object_name":"A","section":"tabularParts"}),
+    );
+    assert_eq!(parts["tabularParts"][0]["attributes"][0]["name"], "Amount");
+    assert!(parts.get("sha256").is_none());
+    populate(&f, "NewFieldName");
+    assert_eq!(read(&server)["attributes"][0]["name"], "NewFieldName");
+    call(&server, "reload_dump", json!({}));
+    let new = read(&server);
+    assert_ne!(new["sha256"], first["sha256"]);
+    assert_eq!(new, read(&open(&f)));
 }

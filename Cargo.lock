@@ -1368,7 +1368,7 @@ dependencies = [
 
 [[package]]
 name = "mcp-1c-rust"
-version = "2.8.1"
+version = "2.9.0"
 dependencies = [
  "base64",
  "encoding_rs",

@@ -392,12 +392,12 @@ impl Server {
             );
             add(
                 "find_event_subscriptions",
-                "Подписки на события объекта XML",
+                "Подписки XML на объект и его менеджер, включая определяемые типы и все объекты вида",
                 "name object_type?",
             );
             add(
                 "search_code",
-                "Поиск в BSL. mode: exact, regex, fts, smart или all_of (terms)",
+                "Поиск BSL (exact, regex, fts, smart, all_of). Результаты в rows. При has_more передайте next_offset как offset",
                 "query? mode? terms? path? limit? offset? category? module? namespace?",
             );
             add(
@@ -407,7 +407,7 @@ impl Server {
             );
             add(
                 "index_status",
-                "Состав индекса и ошибки XML",
+                "Состав индекса, время с обходом каталогов, повторное использование XML и BSL, состояние графа вызовов (graph_loaded), ошибки",
                 "offset? limit?",
             );
             add(

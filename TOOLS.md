@@ -1,4 +1,6 @@
-# Инструменты и шаблоны MCP · 2.8.1
+# Инструменты и шаблоны MCP · 2.9.0
+
+Для XML с `--index-dir` запросите у `metadata_summary` (kind=object) или `get_object_structure` раздел `section` со значением `attributes`, `tabularParts` или `values`. При первом запросе к объекту сервер заполняет отдельный файл SQLite `sections-v1-*.sqlite`. Повторные запросы читают раздел по пути и SHA-256 объекта. После правок выгрузки выполните `index_refresh`. Файлы индекса содержат открытые данные. При удалении выгрузки удалите и соответствующие файлы индекса после остановки сервера.
 
 ## Инструменты разработки 2.4–2.8
 
@@ -62,7 +64,7 @@
 | `code_metrics` | extension?, limit?, offset?, path | Размер, ветвления и вложенность методов |
 | `analyze_bsl` | extension?, limit?, offset?, path | Диагностика модуля и потенциально дорогие операции |
 | `find_usages` | extension?, limit?, offset?, path?, query | Упоминания идентификатора без строк и комментариев |
-| `go_to_definition` | extension?, limit?, offset?, path?, query | Объявления процедур и функций |
+| `go_to_definition` | extension?, limit?, offset?, path?, query | Объявления процедур и функций по индексу или в указанном файле |
 | `rename_preview` | extension?, limit?, offset?, path, query, replacement | Кандидаты переименования без записи |
 | `infer_type` | extension?, line, path, query | Последнее явное присваивание до строки в методе |
 | `git_history` | extension?, limit?, path | История индексированного модуля |
@@ -142,10 +144,10 @@
 |---|---|---|
 | `list_extensions` |  | Вложенные расширения XML с однозначными ключами, именами и путями |
 | `metadata_summary` | common_content_limit?, common_content_offset?, exchange_content_limit?, exchange_content_offset?, extension?, kind?, limit?, name?, object_type?, offset?, predefined_limit?, predefined_offset?, section?, subsystem_content_limit?, subsystem_content_offset? | Сводка XML. Укажите kind (configuration, object, subsystem), object_type и name |
-| `find_event_subscriptions` | extension?, name, object_type? | Подписки на события объекта XML |
-| `search_code` | category?, extension?, limit?, mode?, module?, namespace?, offset?, path?, query?, terms? | Поиск в BSL. mode: exact, regex, fts, smart или all_of (terms) |
+| `find_event_subscriptions` | extension?, name, object_type? | Подписки XML на объект и его менеджер, включая определяемые типы и все объекты вида |
+| `search_code` | category?, extension?, limit?, mode?, module?, namespace?, offset?, path?, query?, terms? | Поиск BSL (exact, regex, fts, smart, all_of). Результаты в rows. При has_more передайте next_offset как offset |
 | `reload_dump` |  | Обновить индекс после изменения XML и состава файлов BSL |
-| `index_status` | limit?, offset? | Состав индекса и ошибки XML |
+| `index_status` | limit?, offset? | Состав индекса, время с обходом каталогов, повторное использование XML и BSL, состояние графа вызовов (graph_loaded), ошибки |
 | `find_object` | extension?, limit?, offset?, query | Метаданные и модули по имени, синониму, полному имени или GUID |
 | `read_module` | extension?, limit?, offset?, path | Чтение BSL по path из поиска или modules. Для расширения укажите extension, offset с нуля |
 | `object_dossier` | extension?, limit?, offset?, query, section? | Связи, регистры движений и СКД отчёта. Укажите полное имя или GUID |

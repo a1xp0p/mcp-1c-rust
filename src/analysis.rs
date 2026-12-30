@@ -9,30 +9,31 @@ pub struct Token {
     pub pos: usize,
     pub end: usize,
 }
-pub fn tokens(text: &str) -> Vec<Token> {
+fn lex(text: &str) -> impl Iterator<Item = (usize, regex::Match<'_>)> {
     static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"//[^\n]*|"(?:""|[^"])*"|'[^']*'|[\p{L}_][\p{L}\d_]*|\d+(?:\.\d+)?|[^\s]"#)
             .unwrap()
     });
     let mut line = 1;
     let mut from = 0;
-    let mut out = vec![];
-    for m in TOKEN.find_iter(text) {
+    TOKEN.find_iter(text).filter_map(move |m| {
         line += text[from..m.start()]
             .bytes()
             .filter(|b| *b == b'\n')
             .count();
         from = m.start();
-        if !m.as_str().starts_with("//") {
-            out.push(Token {
-                word: m.as_str().to_lowercase(),
-                line,
-                pos: m.start(),
-                end: m.end(),
-            })
-        }
-    }
-    out
+        (!m.as_str().starts_with("//")).then_some((line, m))
+    })
+}
+pub fn tokens(text: &str) -> Vec<Token> {
+    lex(text)
+        .map(|(line, m)| Token {
+            word: m.as_str().to_lowercase(),
+            line,
+            pos: m.start(),
+            end: m.end(),
+        })
+        .collect()
 }
 pub fn w(t: &[Token], i: usize) -> &str {
     t.get(i).map_or("", |x| x.word.as_str())
@@ -72,15 +73,99 @@ pub fn call(t: &[Token], i: usize) -> bool {
                 | "изменениеиконтроль"
         )
 }
+#[derive(Default)]
+pub struct Definitions {
+    entries: BTreeMap<String, Vec<Definition>>,
+    errors: BTreeMap<String, usize>,
+}
+struct Definition {
+    path: std::sync::Arc<str>,
+    scope: std::sync::Arc<str>,
+    name: String,
+    line: usize,
+}
+impl Definitions {
+    pub fn from_graph(graph: &Graph) -> Self {
+        let mut index = Self {
+            errors: graph.error_scopes.clone(),
+            ..Self::default()
+        };
+        for m in &graph.methods {
+            index
+                .entries
+                .entry(m.name.clone())
+                .or_default()
+                .push(Definition {
+                    path: m.path.as_str().into(),
+                    scope: m.scope.as_str().into(),
+                    name: m.spelling.clone(),
+                    line: m.line,
+                });
+        }
+        index
+    }
+    pub fn add(&mut self, path: &str, scope: &str, data: Result<String>) {
+        let Ok(text) = data else {
+            *self.errors.entry(scope.into()).or_default() += 1;
+            return;
+        };
+        let path = std::sync::Arc::<str>::from(path);
+        let scope = std::sync::Arc::<str>::from(scope);
+        let mut start = None;
+        for (line, token) in lex(&text) {
+            let word = token.as_str();
+            if let Some(line) = start.take()
+                && ident(word)
+            {
+                self.entries
+                    .entry(word.to_lowercase())
+                    .or_default()
+                    .push(Definition {
+                        path: path.clone(),
+                        scope: scope.clone(),
+                        name: word.into(),
+                        line,
+                    });
+            }
+            // Не выделяем строки для остальных токенов модуля.
+            if word.starts_with(['П', 'п', 'Ф', 'ф', 'F', 'f', 'P', 'p'])
+                && declaration(&word.to_lowercase())
+            {
+                start = Some(line);
+            }
+        }
+    }
+    pub fn query(&self, a: &Value, scope: &str) -> Value {
+        let query = a["query"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
+        let rows = self
+            .entries
+            .get(&query)
+            .into_iter()
+            .flatten()
+            .filter(|m| m.scope.as_ref() == scope)
+            .map(|m| json!({"path":m.path.as_ref(),"line":m.line,"method":m.name}))
+            .collect();
+        let mut out = insights::page(rows, a);
+        out["read_errors"] = json!(self.errors.get(scope).copied().unwrap_or_default());
+        out
+    }
+}
+
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Graph {
     methods: Vec<Method>,
     errors: Vec<String>,
+    error_scopes: BTreeMap<String, usize>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Method {
     path: String,
     name: String,
+    spelling: String,
     line: usize,
     owner: String,
     scope: String,
@@ -88,9 +173,15 @@ struct Method {
     hooks: Vec<String>,
 }
 impl Graph {
+    pub(crate) fn declarations(&self) -> impl Iterator<Item = (&str, &str, usize)> {
+        self.methods
+            .iter()
+            .map(|m| (m.name.as_str(), m.spelling.as_str(), m.line))
+    }
     pub fn add(&mut self, path: &str, scope: &str, data: Result<String>) {
         let Ok(data) = data else {
             self.errors.push(path.to_owned());
+            *self.error_scopes.entry(scope.into()).or_default() += 1;
             return;
         };
         let t = tokens(&data);
@@ -126,6 +217,7 @@ impl Graph {
                     path: path.into(),
                     scope: scope.into(),
                     name: w(&t, i + 1).into(),
+                    spelling: data[t[i + 1].pos..t[i + 1].end].into(),
                     owner: owner.clone(),
                     line: x.line,
                     calls: vec![],
@@ -153,6 +245,9 @@ impl Graph {
     pub fn merge(&mut self, other: Self) {
         self.methods.extend(other.methods);
         self.errors.extend(other.errors);
+        for (scope, count) in other.error_scopes {
+            *self.error_scopes.entry(scope).or_default() += count;
+        }
     }
     pub fn query(&self, a: &Value) -> Result<Value> {
         let q = a["query"].as_str().unwrap().trim().to_lowercase();

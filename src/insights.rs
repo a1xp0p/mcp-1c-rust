@@ -93,7 +93,7 @@ pub const LOCAL: &[(&str, &str, &str)] = &[
     ),
     (
         "go_to_definition",
-        "Объявления процедур и функций",
+        "Объявления процедур и функций по индексу или в указанном файле",
         "query path? extension? offset? limit?",
     ),
     (

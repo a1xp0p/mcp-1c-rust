@@ -17,9 +17,9 @@ try {
     $exe = Join-Path $metadata.target_directory 'release/mcp-1c-rust.exe'
     if ((& $exe --version) -ne "mcp-1c-rust $version") { throw 'Версия не совпала' }
     New-Item -ItemType Directory -Path "$dir/scripts" | Out-Null
-    Copy-Item -LiteralPath $exe,'LICENSE','THIRD_PARTY_NOTICES.md','README.md','TOOLS.md','CHANGELOG.md','PLAN.md','STATUS.md','V2.md','skills' -Recurse -Destination $dir
+    Copy-Item -LiteralPath $exe,'LICENSE','THIRD_PARTY_NOTICES.md','README.md','TOOLS.md','CHANGELOG.md','PLAN.md','STATUS.md','V2.md','BENCH.md','benchmarks','docs','skills' -Recurse -Destination $dir
     Copy-Item -LiteralPath 'AGENTS.md','CLAUDE.md','SKILLS.md' -Destination $dir
-    Copy-Item -LiteralPath 'scripts/Test-WebClient.ps1','scripts/New-PrintForm.ps1' -Destination "$dir/scripts"
+    Copy-Item -LiteralPath 'scripts/Bench-Dump.ps1','scripts/Compare-Setup.ps1','scripts/compare_mcp.py','scripts/compare_sections.py','scripts/Test-WebClient.ps1','scripts/New-PrintForm.ps1' -Destination "$dir/scripts"
     Copy-Item -LiteralPath 'scripts/Test-Configuration.ps1','scripts/Protect-Execution.ps1','scripts/ExecutionGuard.bsl' -Destination "$dir/scripts"
     Copy-Item -LiteralPath 'scripts/Install-Skills.ps1','scripts/Invoke-Analysis.ps1','scripts/Invoke-YAxUnit.ps1','scripts/Test-Reports.ps1','scripts/Install-1CXmlTools.ps1' -Destination "$dir/scripts"
     New-Item -ItemType Directory -Path "$dir/tests" | Out-Null

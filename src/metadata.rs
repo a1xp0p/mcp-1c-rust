@@ -35,11 +35,18 @@ const TYPES: &[&str] = &[
 ];
 pub fn kind(s: &str) -> &str {
     let k = s.replace(' ', "").to_lowercase().replace('ё', "е");
-    TYPES
-        .iter()
-        .find(|line| line.split_whitespace().any(|a| a.to_lowercase() == k))
-        .and_then(|line| line.split_whitespace().next())
-        .unwrap_or(s)
+    static ALIASES: std::sync::LazyLock<std::collections::BTreeMap<String, &str>> =
+        std::sync::LazyLock::new(|| {
+            let mut aliases = std::collections::BTreeMap::new();
+            for line in TYPES {
+                let kind = line.split_whitespace().next().unwrap();
+                for alias in line.split_whitespace() {
+                    aliases.insert(alias.to_lowercase(), kind);
+                }
+            }
+            aliases
+        });
+    ALIASES.get(&k).copied().unwrap_or(s)
 }
 pub fn normalize(a: &mut Value) {
     if let Some(t) = a["object_type"].as_str() {

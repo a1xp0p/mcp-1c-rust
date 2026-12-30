@@ -176,7 +176,7 @@ impl Ranker {
             counts,
         });
     }
-    pub fn results(self, limit: usize) -> Value {
+    pub fn results(self, offset: usize, limit: usize) -> Value {
         let avg = (self.total as f64 / self.docs.max(1) as f64).max(1.0);
         let mut ranked: Vec<_> = self
             .hits
@@ -196,6 +196,6 @@ impl Ranker {
             })
             .collect();
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
-        Value::Array(ranked.into_iter().take(limit).map(|(score,h)|json!({"path":h.path,"method":h.method,"line":h.line,"text":h.snippet,"score":score})).collect())
+        Value::Array(ranked.into_iter().skip(offset).take(limit).map(|(score,h)|json!({"path":h.path,"method":h.method,"line":h.line,"text":h.snippet,"score":score})).collect())
     }
 }

@@ -5,7 +5,7 @@ use roxmltree::{Document, Node};
 use std::sync::{Arc, Mutex};
 use std::{
     fs,
-    io::Read,
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
 };
 #[derive(Clone)]
@@ -19,19 +19,32 @@ pub struct Dump(
     pub(crate) reports::Reports,
 );
 pub(crate) fn read(path: &Path) -> Result<String> {
+    read_index_file(path, false)?.ok_or_else(|| "Нет содержимого".into())
+}
+pub(crate) fn read_index_file(path: &Path, report_template: bool) -> Result<Option<String>> {
     if !path.canonicalize().is_ok_and(|p| p == path) {
         return Err("Путь изменён после индексации".into());
     }
+    let mut reader = BufReader::new(fs::File::open(path).map_err(|_| "Файл выгрузки недоступен")?);
+    if report_template {
+        // Табличные документы бывают больше 80 МиБ. Для индекса нужны только схемы СКД.
+        static SHEET: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
+            regex::bytes::Regex::new(r#"^\s*(?:<\?xml[^>]*\?>\s*)?<document\s+xmlns="http://v8\.1c\.ru/8\.2/data/spreadsheet""#).unwrap()
+        });
+        let header = reader.fill_buf().map_err(|_| "Ошибка чтения шаблона")?;
+        if SHEET.is_match(header.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(header)) {
+            return Ok(None);
+        }
+    }
     let mut s = String::new();
-    fs::File::open(path)
-        .map_err(|_| "Файл выгрузки недоступен")?
+    reader
         .take(16 * 1024 * 1024 + 1)
         .read_to_string(&mut s)
         .map_err(|_| "Ожидался файл UTF-8")?;
     if s.len() > 16 * 1024 * 1024 {
         return Err("Файл выгрузки больше 16 МиБ".into());
     }
-    Ok(s)
+    Ok(Some(s))
 }
 pub(crate) fn parse(s: &str) -> Result<Document<'_>> {
     Document::parse_with_options(
@@ -57,7 +70,45 @@ fn info(doc: &Document) -> Result<Value> {
         .ok_or("Не найдена Configuration в XML")?;
     Ok(json!({"name":field(p,"Name"),"version":field(p,"Version"),"vendor":field(p,"Vendor")}))
 }
-fn files(root: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+#[derive(Default)]
+pub(crate) struct Inventory {
+    pub xml: Vec<PathBuf>,
+    pub bsl: Vec<PathBuf>,
+    pub stamps: std::collections::HashMap<PathBuf, String>,
+}
+
+pub(crate) fn stamp(meta: &fs::Metadata) -> Option<String> {
+    let modified = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(format!(
+            "{}:{modified}:{}:{}:{}",
+            meta.len(),
+            meta.ino(),
+            meta.ctime(),
+            meta.ctime_nsec()
+        ))
+    }
+    #[cfg(not(unix))]
+    {
+        let created = meta
+            .created()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_nanos();
+        Some(format!("{}:{modified}:{created}", meta.len()))
+    }
+}
+
+fn files(root: &Path, persistent: bool) -> Result<Inventory> {
+    let mut stamps = std::collections::HashMap::new();
     let mut stack = vec![root.to_owned()];
     let mut xml = vec![];
     let mut bsl = vec![];
@@ -69,6 +120,17 @@ fn files(root: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
                 continue;
             }
             let path = e.path();
+            #[cfg(windows)]
+            let metadata = e.metadata().map_err(|_| "Ошибка файла")?;
+            // DirEntry на Windows уже содержит атрибуты. read повторно проверяет путь.
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if metadata.file_attributes() & 0x400 != 0 {
+                    continue;
+                }
+            }
+            #[cfg(not(windows))]
             if !path.canonicalize().is_ok_and(|p| p == path) {
                 continue;
             }
@@ -78,16 +140,25 @@ fn files(root: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
                 && let Some(ext) = path.extension()
             {
                 if ext.eq_ignore_ascii_case("xml") || ext.eq_ignore_ascii_case("mdo") {
-                    xml.push(path)
+                    xml.push(path.clone())
                 } else if ext.eq_ignore_ascii_case("bsl") {
-                    bsl.push(path)
+                    bsl.push(path.clone())
+                } else {
+                    continue;
+                }
+                if persistent {
+                    #[cfg(not(windows))]
+                    let metadata = e.metadata().map_err(|_| "Ошибка файла")?;
+                    if let Some(value) = stamp(&metadata) {
+                        stamps.insert(path, value);
+                    }
                 }
             }
         }
     }
     xml.sort();
     bsl.sort();
-    Ok((xml, bsl))
+    Ok(Inventory { xml, bsl, stamps })
 }
 impl Dump {
     pub fn open(root: &Path) -> Result<Self> {
@@ -121,7 +192,7 @@ impl Dump {
         self.1 = Default::default();
         self
     }
-    fn config(&self, root: &Path) -> Result<String> {
+    fn config(&self, root: &Path) -> Result<(String, Value)> {
         let config = root
             .join("Configuration.xml")
             .canonicalize()
@@ -130,8 +201,8 @@ impl Dump {
             return Err("Ссылка за пределы выгрузки".into());
         }
         let data = read(&config)?;
-        info(&parse(&data)?)?;
-        Ok(data)
+        let details = info(&parse(&data)?)?;
+        Ok((data, details))
     }
     // Снимок заменяется после завершения обхода. У параллельных читателей остаётся их версия.
     fn snapshot(&self, reload: bool) -> Result<Arc<Index>> {
@@ -142,11 +213,19 @@ impl Dump {
         let _build = self.3.lock().map_err(|_| "Ошибка сборки индекса")?;
         let mut guard = self.1.lock().map_err(|_| "Индекс недоступен")?.clone();
         if reload || guard.is_none() {
-            let (xml, bsl) = files(&self.0)?;
+            let start = std::time::Instant::now();
+            let inventory = files(&self.0, self.5.is_some())?;
             if self.0.join("Configuration.xml").is_file() {
                 self.config(&self.0)?;
             }
-            let next = Index::build(&self.0, xml, bsl, guard.as_deref(), self.5.as_deref())?;
+            let mut next = Index::build(
+                &self.0,
+                inventory,
+                guard.as_deref(),
+                self.5.as_deref(),
+                reload,
+            )?;
+            next.elapsed = start.elapsed().as_millis();
             guard = Some(Arc::new(next));
             *self.1.lock().map_err(|_| "Индекс недоступен")? = guard.clone();
         }
@@ -193,6 +272,13 @@ impl Dump {
         if name == "index_refresh" {
             return self.refresh(a);
         }
+        // Для паспорта основной конфигурации достаточно одного манифеста.
+        if name == "get_configuration_info"
+            && a.get("extension").is_none()
+            && self.0.join("Configuration.xml").is_file()
+        {
+            return Ok(self.config(&self.0)?.1);
+        }
         let index = self.snapshot(name == "reload_dump")?;
         if insights::local(name) {
             return index.call(name, a);
@@ -216,29 +302,38 @@ impl Dump {
             return Ok(json!(layout.entries));
         }
         let root = layout.select(&self.0, a)?;
-        if name == "search_code" && a["mode"] == "fts" {
-            let cache = index
-                .disk
-                .as_ref()
-                .ok_or("Для fts задайте MCP_1C_INDEX_DIR")?;
-            let hits = cache.search(a, |path| {
-                let p = self.0.join(path);
-                let Some((dir, scope)) = layout.owner(&p) else {
-                    return false;
-                };
-                index.has_module(path)
-                    && (dir == self.0 || scope.is_some())
-                    && a["extension"].as_str().is_none_or(|k| Some(k) == scope)
-                    && match a["namespace"].as_str() {
-                        Some("ext") => scope.is_some(),
-                        Some("base") => scope.is_none(),
-                        _ => true,
-                    }
-            })?;
-            return Ok(layout.annotate(&self.0, hits));
-        }
         if name == "search_code" {
-            return Ok(layout.annotate(&self.0, self.search(a, layout, &index.bsl)?));
+            let limit = a["limit"].as_u64().unwrap_or(50) as usize;
+            let hits = if a["mode"] == "fts" {
+                let cache = index
+                    .disk
+                    .as_ref()
+                    .ok_or("Для fts задайте MCP_1C_INDEX_DIR")?;
+                cache.search(a, |path| {
+                    let p = self.0.join(path);
+                    let Some((dir, scope)) = layout.owner(&p) else {
+                        return false;
+                    };
+                    index.has_module(path)
+                        && (dir == self.0 || scope.is_some())
+                        && a["extension"].as_str().is_none_or(|k| Some(k) == scope)
+                        && match a["namespace"].as_str() {
+                            Some("ext") => scope.is_some(),
+                            Some("base") => scope.is_none(),
+                            _ => true,
+                        }
+                })?
+            } else {
+                self.search(a, layout, &index.bsl)?
+            };
+            let mut rows = layout.annotate(&self.0, hits);
+            let items = rows.as_array_mut().unwrap();
+            let more = items.len() > limit;
+            items.truncate(limit);
+            let offset = a["offset"].as_u64().unwrap_or(0);
+            return Ok(
+                json!({"rows":rows,"offset":offset,"has_more":more,"next_offset":more.then(||offset+limit as u64)}),
+            );
         }
         if root.join("Configuration/Configuration.mdo").is_file()
             && !root.join("Configuration.xml").is_file()
@@ -251,43 +346,52 @@ impl Dump {
         {
             return Ok(json!({"name":"Контейнер расширений","extensions":layout.entries}));
         }
-        let data = if root != self.0 && !root.join("Configuration.xml").is_file() {
-            String::from(
-                "<MetaDataObject><Configuration><Properties/></Configuration></MetaDataObject>",
-            )
-        } else {
-            self.config(root)?
-        };
-        let doc = parse(&data)?;
-        let conf = info(&doc)?;
-        if matches!(name, "get_configuration_info" | "reload_dump") {
-            return Ok(conf);
+        if name == "find_event_subscriptions" {
+            return Ok(index.subscriptions(a));
         }
-        let mut tree = json!({});
         let mut all = vec![];
-        for n in doc.descendants().filter(|n| {
-            n.is_element() && n.parent().is_some_and(|p| p.has_tag_name("ChildObjects"))
-        }) {
-            let k = n.tag_name().name();
-            if let Some(s) = n.text() {
-                tree.as_object_mut()
-                    .unwrap()
-                    .entry(k)
-                    .or_insert(json!([]))
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!(s));
-                all.push(format!("{k}.{s}"))
+        if !matches!(name, "metadata_summary" | "get_object_structure")
+            || (name == "metadata_summary"
+                && a["kind"].as_str().unwrap_or("configuration") == "configuration")
+        {
+            let data = if root != self.0 && !root.join("Configuration.xml").is_file() {
+                String::from(
+                    "<MetaDataObject><Configuration><Properties/></Configuration></MetaDataObject>",
+                )
+            } else {
+                self.config(root)?.0
+            };
+            let doc = parse(&data)?;
+            let conf = info(&doc)?;
+            if matches!(name, "get_configuration_info" | "reload_dump") {
+                return Ok(conf);
             }
-        }
-        if name == "get_metadata_tree" {
-            return Ok(tree);
+            let mut tree = json!({});
+
+            for n in doc.descendants().filter(|n| {
+                n.is_element() && n.parent().is_some_and(|p| p.has_tag_name("ChildObjects"))
+            }) {
+                let k = n.tag_name().name();
+                if let Some(s) = n.text() {
+                    tree.as_object_mut()
+                        .unwrap()
+                        .entry(k)
+                        .or_insert(json!([]))
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!(s));
+                    all.push(format!("{k}.{s}"))
+                }
+            }
+            if name == "metadata_summary" {
+                return Ok(json!({"configuration":conf,"object_counts":super::tree(tree,"")?}));
+            }
+            if name == "get_metadata_tree" {
+                return Ok(tree);
+            }
         }
         let target = if name == "metadata_summary" {
             let kind = match a["kind"].as_str().unwrap_or("configuration") {
-                "configuration" => {
-                    return Ok(json!({"configuration":conf,"object_counts":super::tree(tree,"")?}));
-                }
                 "object" => a["object_type"].as_str().ok_or("Укажите object_type")?,
                 "subsystem" => "Subsystem",
                 _ => return Err("Проверьте kind".into()),
@@ -300,6 +404,54 @@ impl Dump {
                 a["object_name"].as_str().unwrap_or_default()
             )
         };
+
+        let indexed = if matches!(name, "metadata_summary" | "get_object_structure")
+            && !target.starts_with("Subsystem.")
+        {
+            index
+                .object_file(&target, a["extension"].as_str().unwrap_or_default())
+                .filter(|(path, _)| {
+                    layout.owner(path).is_some_and(|(dir, _)| dir == root)
+                        && path.file_stem()
+                            == Some(std::ffi::OsStr::new(
+                                target.rsplit('.').next().unwrap_or_default(),
+                            ))
+                })
+        } else {
+            None
+        };
+        let xmls = indexed.map_or(xmls.as_slice(), |(path, _)| std::slice::from_ref(path));
+        let cached = indexed
+            .filter(|_| {
+                matches!(
+                    a["section"].as_str(),
+                    Some("attributes" | "tabularParts" | "values")
+                )
+            })
+            .and_then(|(path, hash)| {
+                Some((
+                    index.disk.as_ref()?,
+                    path.strip_prefix(&self.0)
+                        .ok()?
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                    hash,
+                ))
+            });
+        if let Some((db, path, hash)) = &cached
+            && a.get("subsystem_content_offset").is_none()
+            && a.get("subsystem_content_limit").is_none()
+            && let Some(section) = a["section"].as_str()
+            && let Some(rows) = db.section(path, hash, section)
+        {
+            let mut result = json!({"object":target,"extension":a["extension"],"path":xmls[0].strip_prefix(root).unwrap().to_string_lossy().replace('\\',"/")});
+            if name == "metadata_summary" {
+                result["sha256"] =
+                    json!(hash.iter().map(|b| format!("{b:02x}")).collect::<String>());
+            }
+            result[section] = rows;
+            return Ok(result);
+        }
         let mut result = vec![];
         for path in xmls {
             if layout.owner(path).is_none_or(|(dir, _)| dir != root) {
@@ -338,7 +490,6 @@ impl Dump {
                     result.push(detail);
                     continue;
                 }
-                "find_event_subscriptions" if !rel.starts_with("EventSubscriptions/") => continue,
                 "analyze_subsystems" if !rel.starts_with("Subsystems/") => continue,
                 "metadata_summary" | "get_object_structure"
                     if target.rsplit('.').next() != Some(stem.as_ref()) =>
@@ -364,23 +515,7 @@ impl Dump {
             } else {
                 id.to_owned()
             };
-            if name == "find_event_subscriptions" && kind == "EventSubscription" {
-                if p.descendants().filter(|n| n.is_text()).any(|n| {
-                    let s = n
-                        .text()
-                        .unwrap_or_default()
-                        .replace("Ref.", ".")
-                        .replace("Object.", ".");
-                    let value = s.trim().rsplit(':').next().unwrap_or_default();
-                    value.split_once('.').is_some_and(|(kind, id)| {
-                        a["name"] == id && a["object_type"].as_str().is_none_or(|t| t == kind)
-                    })
-                }) {
-                    result.push(
-                        json!({"name":id,"event":field(p,"Event"),"handler":field(p,"Handler")}),
-                    )
-                }
-            } else if name == "analyze_subsystems" && kind == "Subsystem" {
+            if name == "analyze_subsystems" && kind == "Subsystem" {
                 let content: Vec<_> = p
                     .descendants()
                     .filter(|n| {
@@ -466,12 +601,17 @@ impl Dump {
                         .filter(|f| f["kind"] == "Attribute" && f["parent"] == id)
                         .collect::<Vec<_>>()
                 );
+                if let Some((db, key, hash)) = &cached {
+                    use sha2::{Digest, Sha256};
+                    if Sha256::digest(xml.as_bytes()).as_slice() == *hash {
+                        db.save_sections(key, hash, &summary);
+                    }
+                }
                 return Ok(summary);
             }
         }
         match name {
             "analyze_subsystems" => Ok(json!({"subsystems":result,"allObjects":all})),
-            "find_event_subscriptions" => Ok(json!(result)),
             "get_form_structure" if !result.is_empty() => Ok(json!(result)),
             _ => Err("Объект не найден в выгрузке".into()),
         }
@@ -480,12 +620,12 @@ impl Dump {
         let q = a["query"].as_str().unwrap_or_default();
         let mode = a["mode"].as_str().unwrap_or("smart");
         let limit = a["limit"].as_u64().unwrap_or(50);
-        if limit > 500 {
-            return Err("Не более 500 совпадений".into());
+        if limit > 1000 {
+            return Err("Не более 1000 совпадений".into());
         }
         let mut ranker = if matches!(mode, "smart" | "all_of") {
-            if a.get("offset").is_some() || a.get("path").is_some() {
-                return Err("Путь и смещение доступны в exact и regex".into());
+            if a.get("path").is_some() {
+                return Err("Путь доступен в exact и regex".into());
             }
             Some(search::Ranker::new(a, mode == "all_of")?)
         } else {
@@ -553,13 +693,13 @@ impl Dump {
                     continue;
                 }
                 hits.push(json!({"path":rel,"line":i+1,"text":line.chars().take(1000).collect::<String>()}));
-                if hits.len() as u64 >= limit {
+                if hits.len() as u64 > limit {
                     return Ok(json!(hits));
                 }
             }
         }
         Ok(if let Some(rank) = ranker {
-            rank.results(limit as usize)
+            rank.results(skip as usize, limit as usize + 1)
         } else {
             json!(hits)
         })

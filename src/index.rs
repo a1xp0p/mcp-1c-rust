@@ -26,6 +26,7 @@ pub struct Index {
     pub bsl: Vec<PathBuf>,
     cache: BTreeMap<PathBuf, ([u8; 32], Arc<Value>)>,
     objects: Vec<Value>,
+    module_stamps: std::collections::HashMap<PathBuf, String>,
     object_stamps: BTreeMap<PathBuf, String>,
     lookup: BTreeMap<Key, Vec<usize>>,
     incoming: BTreeMap<Key, BTreeSet<String>>,
@@ -242,6 +243,7 @@ impl Index {
             cache: BTreeMap::new(),
             objects: vec![],
             object_stamps: BTreeMap::new(),
+            module_stamps: Default::default(),
             lookup: BTreeMap::new(),
             incoming: BTreeMap::new(),
             modules: BTreeMap::new(),
@@ -452,6 +454,13 @@ impl Index {
             idx.disk = disk;
         }
 
+        idx.module_stamps = stamps
+            .into_iter()
+            .filter(|(p, _)| {
+                p.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("bsl"))
+            })
+            .collect();
         Ok(idx)
     }
 
@@ -514,25 +523,38 @@ impl Index {
         let q = key(s(&a["query"]));
         match name {
             "go_to_definition" if a.get("path").is_none() => {
-                if let Some(cache) = &self.disk {
-                    return cache.definitions(a, scope);
+                let mut page = if let Some(cache) = &self.disk {
+                    cache.definitions(a, scope)?
+                } else {
+                    let defs = self.definitions.get_or_init(|| {
+                        if let Some(Ok(graph)) = self.graph.get() {
+                            return analysis::Definitions::from_graph(graph);
+                        }
+                        let mut defs = analysis::Definitions::default();
+                        for (path, p) in &self.modules {
+                            let scope = self
+                                .layout
+                                .owner(p)
+                                .and_then(|(_, k)| k)
+                                .unwrap_or_default();
+                            defs.add(path, scope, read(p));
+                        }
+                        defs
+                    });
+                    defs.query(a, scope)
+                };
+                for row in page["rows"].as_array_mut().into_iter().flatten() {
+                    let current = self.modules.get(s(&row["path"])).is_some_and(|p| {
+                        p.symlink_metadata()
+                            .ok()
+                            .and_then(|m| dump::stamp(&m))
+                            .is_some_and(|stamp| self.module_stamps.get(p) == Some(&stamp))
+                    });
+                    if !current {
+                        row["stale"] = json!(true);
+                    }
                 }
-                let defs = self.definitions.get_or_init(|| {
-                    if let Some(Ok(graph)) = self.graph.get() {
-                        return analysis::Definitions::from_graph(graph);
-                    }
-                    let mut defs = analysis::Definitions::default();
-                    for (path, p) in &self.modules {
-                        let scope = self
-                            .layout
-                            .owner(p)
-                            .and_then(|(_, k)| k)
-                            .unwrap_or_default();
-                        defs.add(path, scope, read(p));
-                    }
-                    defs
-                });
-                return Ok(defs.query(a, scope));
+                return Ok(page);
             }
             n if insights::local(n) && !matches!(n, "find_call_path" | "find_dead_code") => {
                 return self.workspace(name, a);
@@ -590,11 +612,12 @@ impl Index {
                 let path = self
                     .modules
                     .get(s(&a["path"]))
-                    .ok_or("Нет такого модуля в индексе")?;
+                    .ok_or_else(|| format!("Нет такого модуля в индексе: {}", s(&a["path"])))?;
                 if self.layout.owner(path).and_then(|(_, k)| k) != a["extension"].as_str() {
                     return Err("Уточните extension модуля".into());
                 }
-                let data = read(path)?;
+                let raw = read(path)?;
+                let data = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
                 // Путь исходного модуля берём только из той же выгрузки.
                 let base_path = self
                     .layout
@@ -670,7 +693,7 @@ impl Index {
         let hits = self
             .lookup
             .get(&(scope.to_owned(), q))
-            .ok_or("Объект не найден в выбранной выгрузке")?;
+            .ok_or_else(|| format!("Объект не найден в выбранной выгрузке: {}", s(&a["query"])))?;
         if name == "find_object" {
             return Ok(page(
                 hits.iter().map(|&i| self.objects[i].clone()).collect(),

@@ -146,7 +146,7 @@ fn files(root: &Path, persistent: bool) -> Result<Inventory> {
                 } else {
                     continue;
                 }
-                if persistent {
+                if persistent || ext.eq_ignore_ascii_case("bsl") {
                     #[cfg(not(windows))]
                     let metadata = e.metadata().map_err(|_| "Ошибка файла")?;
                     if let Some(value) = stamp(&metadata) {
@@ -347,7 +347,7 @@ impl Dump {
             return Ok(json!({"name":"Контейнер расширений","extensions":layout.entries}));
         }
         if name == "find_event_subscriptions" {
-            return Ok(index.subscriptions(a));
+            return index.subscriptions(a);
         }
         let mut all = vec![];
         if !matches!(name, "metadata_summary" | "get_object_structure")
@@ -573,7 +573,9 @@ impl Dump {
                     ("Command", "commands"),
                 ] {
                     summary[key] = json!(
-                        obj.descendants()
+                        obj.children()
+                            .filter(|n| n.has_tag_name("ChildObjects"))
+                            .flat_map(|n| n.children())
                             .filter(|n| n.has_tag_name(tag))
                             .filter_map(|n| n.text())
                             .map(str::trim)
@@ -586,6 +588,17 @@ impl Dump {
                 }
                 summary["extension"] = a["extension"].clone();
                 summary["path"] = json!(rel);
+                summary["types"] = json!(forms::types(p));
+                summary["based_on"] = json!(
+                    p.children()
+                        .filter(|n| n.has_tag_name("BasedOn"))
+                        .flat_map(|n| n.descendants())
+                        .filter(|n| n.is_text())
+                        .filter_map(|n| n.text())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                );
                 summary["object_properties"] = forms::props(p);
                 for part in summary["tabularParts"].as_array_mut().unwrap() {
                     part["attributes"] = json!(
@@ -613,7 +626,11 @@ impl Dump {
         match name {
             "analyze_subsystems" => Ok(json!({"subsystems":result,"allObjects":all})),
             "get_form_structure" if !result.is_empty() => Ok(json!(result)),
-            _ => Err("Объект не найден в выгрузке".into()),
+            "get_form_structure" if a["form_name"].is_string() => Err(format!(
+                "Форма не найдена: {target}.{}",
+                a["form_name"].as_str().unwrap()
+            )),
+            _ => Err(format!("Объект не найден в выгрузке: {target}")),
         }
     }
     fn search(&self, a: &Value, layout: &extensions::Layout, paths: &[PathBuf]) -> Result<Value> {
@@ -679,9 +696,10 @@ impl Dump {
             if !search::selected(&rel, a) {
                 continue;
             }
-            let data = read(path)?;
+            let raw = read(path)?;
+            let data = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
             if let Some(rank) = &mut ranker {
-                rank.scan(&rel, &data);
+                rank.scan(&rel, data);
                 continue;
             }
             for (i, line) in data.lines().enumerate() {

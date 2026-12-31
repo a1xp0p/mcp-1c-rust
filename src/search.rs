@@ -28,8 +28,11 @@ fn words(s: &str) -> impl Iterator<Item = String> + '_ {
     })
 }
 pub fn selected(path: &str, a: &Value) -> bool {
-    if let Some(p) = a["path"].as_str()
-        && !(path == p || p.ends_with('/') && path.starts_with(p))
+    if let Some(p) = a["path"].as_str().map(|p| p.trim_end_matches('/'))
+        && path != p
+        && !path
+            .strip_prefix(p)
+            .is_some_and(|tail| tail.starts_with('/'))
     {
         return false;
     }

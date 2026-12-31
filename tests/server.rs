@@ -1694,7 +1694,23 @@ fn git_v2() {
             .unwrap()
             .contains("Tester")
     );
+    assert_eq!(call("git_history")["has_more"], false);
+    assert_eq!(call("git_blame")["next_offset"], 1);
+    let tail = rt
+        .block_on(s.call("git_blame", json!({"path":MODULE,"offset":1,"limit":1000})))
+        .unwrap();
+    assert_eq!(tail["has_more"], false);
+    assert!(tail["next_offset"].is_null());
+    assert_eq!(tail["offset"], 1);
     f.put(MODULE, "Procedure Changed()\nEndProcedure");
+    git(&["add", MODULE]);
+    git(&["commit", "-m", "Second"]);
+    assert_eq!(call("git_history")["next_offset"], 1);
+    let older = rt
+        .block_on(s.call("git_history", json!({"path":MODULE,"offset":1,"limit":1})))
+        .unwrap();
+    assert!(older["lines"][0].as_str().unwrap().contains("Demo"));
+    f.put(MODULE, "Procedure Third()\nEndProcedure");
     assert!(call("review_changes")["total"].as_u64().unwrap() > 0)
 }
 #[test]
@@ -2213,4 +2229,210 @@ fn metadata_sections_survive_restart_and_refresh() {
     let new = read(&server);
     assert_ne!(new["sha256"], first["sha256"]);
     assert_eq!(new, read(&open(&f)));
+}
+
+#[test]
+fn declaration_freshness_and_bom() {
+    let rt = Runtime::new().unwrap();
+    for persistent in [false, true] {
+        let f = Folder::new("freshness");
+        let d = Folder::new("fresh-db");
+        let mut s = demo_v2(&f);
+        if persistent {
+            s.dump = Some(Dump::open(&f.0).unwrap().with_index(&d.0))
+        }
+        f.put(
+            MODULE,
+            "\u{feff}#Область Публичные\nProcedure Hello()\nEndProcedure",
+        );
+        let call = |name: &str, a| rt.block_on(s.call(name, a)).unwrap();
+        let find = || call("go_to_definition", json!({"query":"Hello"}));
+        assert_eq!(find()["rows"][0]["line"], 2);
+        assert_ne!(find()["rows"][0]["stale"], true);
+        for (dir, n) in [
+            ("CommonModules/Demo", 1),
+            ("CommonModules/Demo/", 1),
+            ("CommonModules/Dem", 0),
+        ] {
+            let page = call(
+                "search_code",
+                json!({"mode":"regex","query":"^#Область","path":dir}),
+            );
+            assert_eq!(page["rows"].as_array().unwrap().len(), n);
+        }
+        assert_eq!(
+            call("read_module", json!({"path":MODULE,"limit":1}))["text"],
+            "#Область Публичные"
+        );
+        f.put(MODULE, "\n\n\n\nProcedure Hello()\nEndProcedure");
+        assert_eq!(find()["rows"][0]["stale"], true);
+        assert_eq!(
+            call("go_to_definition", json!({"query":"Hello","path":MODULE}))["rows"][0]["line"],
+            5
+        );
+    }
+}
+
+#[test]
+fn corrupted_index_names_file_and_recovery() {
+    let rt = Runtime::new().unwrap();
+    let f = Folder::new("broken");
+    let d = Folder::new("broken-db");
+    demo_v2(&f);
+    let run = || {
+        let s = Server {
+            dump: Some(Dump::open(&f.0).unwrap().with_index(&d.0)),
+            ..Default::default()
+        };
+        rt.block_on(s.call("index_status", json!({})))
+    };
+    run().unwrap();
+    let path = fs::read_dir(&d.0)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name().unwrap().to_string_lossy().starts_with("v3-")
+                && p.extension().unwrap() == "sqlite"
+        })
+        .unwrap();
+    let data = fs::read(&path).unwrap();
+    for bytes in [
+        &data[..data.len() / 2],
+        b"this is not a database".as_slice(),
+    ] {
+        fs::write(&path, bytes).unwrap();
+        let e = run().unwrap_err();
+        assert!(
+            e.contains(&*path.file_name().unwrap().to_string_lossy()) && e.contains("удалить"),
+            "{e}"
+        );
+    }
+}
+
+#[test]
+fn local_argument_contract() {
+    let rt = Runtime::new().unwrap();
+    let f = Folder::new("schema");
+    let s = demo_v2(&f);
+    let session = rt.block_on(s.call("analysis_start", json!({}))).unwrap();
+    let err=rt.block_on(s.call("analysis_batch",json!({"session":session["session"],"steps":[{"name":"search_code","arguments":{"limt":1}}]}))).unwrap_err();
+    assert!(err.contains("search_code") && err.contains("limt"));
+    for tool in Server::catalog(false, true) {
+        for (k, v) in tool["inputSchema"]["properties"].as_object().unwrap() {
+            assert!(
+                v["description"].as_str().is_some_and(|x| !x.is_empty()),
+                "{} {k}",
+                tool["name"]
+            );
+        }
+    }
+    for (name, a, expected) in [
+        ("reload_dump", json!({"limt":1}), "limt"),
+        ("search_code", json!({"limit":1001}), "до 1000"),
+        ("search_code", json!({"mode":"oops"}), "oops"),
+        ("analyze_subsystems", json!({"action":"typo"}), "containing"),
+        (
+            "analyze_subsystems",
+            json!({"action":"containing","object":"Missing"}),
+            "Missing",
+        ),
+        (
+            "find_event_subscriptions",
+            json!({"name":"Missing","object_type":"Catalog"}),
+            "Missing",
+        ),
+        (
+            "find_event_subscriptions",
+            json!({"name":"Missing"}),
+            "Missing",
+        ),
+        (
+            "find_event_subscriptions",
+            json!({"name":"A","object_type":"Document"}),
+            "Document.A",
+        ),
+        (
+            "find_data_path",
+            json!({"from":"Catalog.A","to":"Catalog.Missing"}),
+            "Catalog.Missing",
+        ),
+        ("extract_queries", json!({"table":" "}), "table"),
+        ("method_calls", json!({"query":"Шаг","path":""}), "path"),
+        ("role_rights", json!({"role":""}), "role"),
+        (
+            "search_code",
+            json!({"query":"Шаг","category":""}),
+            "category",
+        ),
+    ] {
+        let err = rt.block_on(s.call(name, a)).unwrap_err();
+        assert!(err.contains(expected), "{name} {err}");
+    }
+}
+
+#[test]
+fn table_filters_and_object_properties() {
+    let rt = Runtime::new().unwrap();
+    let f = Folder::new("properties");
+    let s = demo_v2(&f);
+    f.put(
+        "CommonModules/R/Ext/Module.bsl",
+        r#"Q.Text = "ВЫБРАТЬ * ИЗ РегистрНакопления.Товары.Остатки()";"#,
+    );
+    for (kind, props, children) in [
+        (
+            "DefinedType",
+            "<Type><Type>cfg:CatalogRef.A</Type><Type>xs:string</Type></Type>",
+            "",
+        ),
+        ("Constant", "<Type><Type>cfg:CatalogRef.B</Type></Type>", ""),
+        (
+            "Document",
+            "<BasedOn><Item>Document.Order</Item></BasedOn>",
+            "<Template>Print</Template>",
+        ),
+        (
+            "WebService",
+            "",
+            "<Operation><Properties><Name>Get</Name><ProcedureName>Load</ProcedureName></Properties></Operation>",
+        ),
+        (
+            "HTTPService",
+            "",
+            "<URLTemplate><Properties><Template>/orders</Template></Properties></URLTemplate>",
+        ),
+    ] {
+        f.put(&format!("{kind}s/X.xml"),&format!("<MetaDataObject><{kind}><Properties><Name>X</Name>{props}</Properties><ChildObjects>{children}</ChildObjects></{kind}></MetaDataObject>"));
+    }
+    let summary = |kind: &str| {
+        rt.block_on(s.call(
+            "metadata_summary",
+            json!({"kind":"object","object_type":kind,"name":"X"}),
+        ))
+        .unwrap()
+    };
+    assert_eq!(summary("Constant")["types"][0], "cfg:CatalogRef.B");
+    assert_eq!(summary("DefinedType")["types"].as_array().unwrap().len(), 2);
+    assert_eq!(summary("Document")["based_on"][0], "Document.Order");
+    assert_eq!(summary("Document")["templates"][0], "Print");
+    assert_eq!(summary("WebService")["operations"][0]["procedure"], "Load");
+    assert_eq!(summary("HTTPService")["templates"], json!([]));
+    assert_eq!(
+        summary("HTTPService")["url_templates"][0]["template"],
+        "/orders"
+    );
+    for (table, n) in [
+        ("Catalog.Тест", 1),
+        ("AccumulationRegister.Товары", 1),
+        ("РегистрНакопления.Товары.Остатки", 1),
+        ("РегистрНакопления.Товар", 0),
+    ] {
+        assert_eq!(
+            rt.block_on(s.call("extract_queries", json!({"table":table})))
+                .unwrap()["total"],
+            n,
+            "{table}"
+        );
+    }
 }

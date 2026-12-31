@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::{path::Path, sync::Mutex};
 
 pub struct Cache {
+    path: std::path::PathBuf,
     db: Mutex<Db>,
     sections: Option<Mutex<Db>>,
     pub reused: usize,
@@ -12,8 +13,14 @@ pub struct Cache {
     pub fast_modules: usize,
     pub module_errors: Vec<(String, String)>,
 }
-fn err(e: rusqlite::Error) -> String {
-    format!("SQLite: {e}")
+fn err(path: &Path, e: rusqlite::Error) -> String {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    let hint = if matches!(e.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase)) {
+        " Закройте все процессы, использующие индекс. Повреждённый файл индекса и его файлы -wal и -shm можно перенести в отдельную папку или удалить. При следующем запуске индекс восстановится из выгрузки."
+    } else {
+        ""
+    };
+    format!("SQLite ({}): {e}.{hint}", path.display())
 }
 impl Cache {
     pub fn open(root: &Path, dir: &Path) -> Result<Self> {
@@ -27,7 +34,8 @@ impl Cache {
         }
         let key = Sha256::digest(root.as_os_str().as_encoded_bytes());
         let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
-        let db = Db::open(dir.join(format!("v3-{hex}.sqlite"))).map_err(err)?;
+        let path = dir.join(format!("v3-{hex}.sqlite"));
+        let db = Db::open(&path).map_err(|e| err(&path, e))?;
         db.execute_batch(
             "PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL;
  CREATE TABLE IF NOT EXISTS parts(id INTEGER PRIMARY KEY,path TEXT UNIQUE,hash BLOB,data TEXT);
@@ -51,8 +59,9 @@ impl Cache {
  END;
  BEGIN IMMEDIATE; CREATE TEMP TABLE seen(id INTEGER PRIMARY KEY,stamp TEXT);",
         )
-        .map_err(err)?;
+        .map_err(|e| err(&path, e))?;
         Ok(Self {
+            path,
             db: Mutex::new(db),
             // Основной индекс держит снимок чтения WAL. Ленивую запись изолируем.
             sections: Db::open(dir.join(format!("sections-v1-{hex}.sqlite")))
@@ -112,21 +121,21 @@ impl Cache {
                 "SELECT p.id,p.hash,p.data FROM parts p JOIN stamps s ON p.id=s.id
              WHERE p.path=? AND s.stamp=?",
             )
-            .map_err(err)?;
+            .map_err(|e| err(&self.path, e))?;
         let row: Option<(i64, Vec<u8>, String)> = stmt
             .query_row(params![path, stamp], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
             .optional()
-            .map_err(err)?;
+            .map_err(|e| err(&self.path, e))?;
         if let Some((id, hash, data)) = row
             && let Ok(hash) = hash.try_into()
             && let Ok(v) = serde_json::from_str(&data)
         {
             db.prepare_cached("INSERT INTO seen VALUES(?,?)")
-                .map_err(err)?
+                .map_err(|e| err(&self.path, e))?
                 .execute(params![id, stamp])
-                .map_err(err)?;
+                .map_err(|e| err(&self.path, e))?;
             return Ok(Some((hash, v)));
         }
         Ok(None)
@@ -145,12 +154,12 @@ impl Cache {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
-            .map_err(err)?;
+            .map_err(|e| err(&self.path, e))?;
         if let Some((id, data)) = row
             && let Ok(v) = serde_json::from_str(&data)
         {
             db.execute("INSERT INTO seen VALUES(?,?)", params![id, stamp])
-                .map_err(err)?;
+                .map_err(|e| err(&self.path, e))?;
             return Ok(Some(v));
         }
         Ok(None)
@@ -164,15 +173,15 @@ impl Cache {
         body: Option<&str>,
     ) -> Result<i64> {
         let db = self.db()?;
-        let id:i64=db.query_row("INSERT INTO parts(path,hash,data) VALUES(?,?,?) ON CONFLICT(path) DO UPDATE SET hash=excluded.hash,data=excluded.data RETURNING id",params![path,hash,serde_json::to_string(data).map_err(|_|"Ошибка сериализации")?],|r|r.get(0)).map_err(err)?;
+        let id:i64=db.query_row("INSERT INTO parts(path,hash,data) VALUES(?,?,?) ON CONFLICT(path) DO UPDATE SET hash=excluded.hash,data=excluded.data RETURNING id",params![path,hash,serde_json::to_string(data).map_err(|_|"Ошибка сериализации")?],|r|r.get(0)).map_err(|e|err(&self.path,e))?;
         db.execute("INSERT INTO seen VALUES(?,?)", params![id, stamp])
-            .map_err(err)?;
+            .map_err(|e| err(&self.path, e))?;
         if let Some(text) = body {
             db.execute(
                 "INSERT OR REPLACE INTO code(rowid,body) VALUES(?,?)",
                 params![id, text],
             )
-            .map_err(err)?;
+            .map_err(|e| err(&self.path, e))?;
         }
         Ok(id)
     }
@@ -186,20 +195,20 @@ impl Cache {
         text: &str,
     ) -> Result<()> {
         let id = self.save(path, hash, stamp, graph, Some(text))?;
-        Self::index_declarations(&*self.db()?, id, scope, graph)
+        self.index_declarations(&*self.db()?, id, scope, graph)
     }
-    fn index_declarations(db: &Db, id: i64, scope: &str, g: &analysis::Graph) -> Result<()> {
+    fn index_declarations(&self, db: &Db, id: i64, scope: &str, g: &analysis::Graph) -> Result<()> {
         db.prepare_cached("INSERT INTO graph_modules VALUES(?,?)")
-            .map_err(err)?
+            .map_err(|e| err(&self.path, e))?
             .execute(params![id, scope])
-            .map_err(err)?;
+            .map_err(|e| err(&self.path, e))?;
         let mut insert = db
             .prepare_cached("INSERT INTO declarations VALUES(?,?,?,?)")
-            .map_err(err)?;
+            .map_err(|e| err(&self.path, e))?;
         for (name, spelling, line) in g.declarations() {
             insert
                 .execute(params![id, name, spelling, line as i64])
-                .map_err(err)?;
+                .map_err(|e| err(&self.path, e))?;
         }
         Ok(())
     }
@@ -221,13 +230,13 @@ impl Cache {
              LEFT JOIN stamps s ON s.id=p.id LEFT JOIN graph_modules m ON m.id=p.id
              WHERE p.path=?1 AND ((?2 IS NULL AND s.stamp=?3) OR p.hash=?2)",
             )
-            .map_err(err)?;
+            .map_err(|e| err(&self.path, e))?;
         let Some((id, ready)) = stmt
             .query_row(params![path, hash, stamp], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?))
             })
             .optional()
-            .map_err(err)?
+            .map_err(|e| err(&self.path, e))?
         else {
             return Ok(false);
         };
@@ -235,16 +244,16 @@ impl Cache {
             // Миграция кеша v3 по одному модулю без повторного чтения BSL.
             let data: String = db
                 .query_row("SELECT data FROM parts WHERE id=?", [id], |r| r.get(0))
-                .map_err(err)?;
+                .map_err(|e| err(&self.path, e))?;
             let Ok(graph) = serde_json::from_str(&data) else {
                 return Ok(false);
             };
-            Self::index_declarations(&db, id, scope, &graph)?;
+            self.index_declarations(&db, id, scope, &graph)?;
         }
         db.prepare_cached("INSERT INTO seen VALUES(?,?)")
-            .map_err(err)?
+            .map_err(|e| err(&self.path, e))?
             .execute(params![id, stamp])
-            .map_err(err)?;
+            .map_err(|e| err(&self.path, e))?;
         Ok(true)
     }
 
@@ -261,7 +270,7 @@ impl Cache {
              JOIN graph_modules m ON m.id=d.part JOIN parts p ON p.id=d.part
              WHERE d.name=? AND m.scope=? ORDER BY p.path,d.line,d.rowid",
             )
-            .map_err(err)?;
+            .map_err(|e| err(&self.path, e))?;
         let rows = stmt
             .query_map(params![query, scope], |r| {
                 let path: String = r.get(0)?;
@@ -269,9 +278,9 @@ impl Cache {
                 let line: i64 = r.get(2)?;
                 Ok(json!({"path":path,"method":method,"line":line}))
             })
-            .map_err(err)?
+            .map_err(|e| err(&self.path, e))?
             .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(err)?;
+            .map_err(|e| err(&self.path, e))?;
         let mut page = insights::page(rows, a);
         page["read_errors"] = json!(
             self.module_errors
@@ -288,12 +297,12 @@ impl Cache {
         // Идём по индексу путей в том же порядке, что и при разборе в памяти.
         let mut stmt = db
             .prepare("SELECT p.data FROM parts p JOIN graph_modules m ON m.id=p.id ORDER BY p.path")
-            .map_err(err)?;
-        let mut rows = stmt.query([]).map_err(err)?;
-        while let Some(row) = rows.next().map_err(err)? {
+            .map_err(|e| err(&self.path, e))?;
+        let mut rows = stmt.query([]).map_err(|e| err(&self.path, e))?;
+        while let Some(row) = rows.next().map_err(|e| err(&self.path, e))? {
             let data = row
                 .get_ref(0)
-                .map_err(err)?
+                .map_err(|e| err(&self.path, e))?
                 .as_bytes()
                 .map_err(|_| "Нет графа модуля")?;
             graph.merge(
@@ -325,7 +334,7 @@ impl Cache {
         ON CONFLICT(id) DO UPDATE SET stamp=excluded.stamp
         WHERE stamps.stamp IS NOT excluded.stamp;
         DROP TABLE seen; COMMIT;
-        BEGIN; SELECT id FROM graph_modules LIMIT 1;").map_err(err)
+        BEGIN; SELECT id FROM graph_modules LIMIT 1;").map_err(|e|err(&self.path,e))
     }
     pub fn search(&self, a: &Value, allowed: impl Fn(&str) -> bool) -> Result<Value> {
         let q = a["query"].as_str().unwrap_or("").trim();
@@ -334,12 +343,12 @@ impl Cache {
         }
         let phrase = format!("\"{}\"", q.replace('"', "\"\""));
         let db = self.db()?;
-        let mut stmt=db.prepare("SELECT path,snippet(code,0,'[',']','…',24) FROM code JOIN parts ON parts.id=code.rowid WHERE code MATCH ? ORDER BY rank, path").map_err(err)?;
-        let mut rows = stmt.query([phrase]).map_err(err)?;
+        let mut stmt=db.prepare("SELECT path,snippet(code,0,'[',']','…',24) FROM code JOIN parts ON parts.id=code.rowid WHERE code MATCH ? ORDER BY rank, path").map_err(|e|err(&self.path,e))?;
+        let mut rows = stmt.query([phrase]).map_err(|e| err(&self.path, e))?;
         let mut out = vec![];
         let mut skip = a["offset"].as_u64().unwrap_or(0);
-        while let Some(row) = rows.next().map_err(err)? {
-            let path: String = row.get(0).map_err(err)?;
+        while let Some(row) = rows.next().map_err(|e| err(&self.path, e))? {
+            let path: String = row.get(0).map_err(|e| err(&self.path, e))?;
             if !allowed(&path) || !search::selected(&path, a) {
                 continue;
             }
@@ -347,7 +356,7 @@ impl Cache {
                 skip -= 1;
                 continue;
             }
-            out.push(json!({"path":path,"snippet":row.get::<_,String>(1).map_err(err)?}));
+            out.push(json!({"path":path,"snippet":row.get::<_,String>(1).map_err(|e|err(&self.path,e))?}));
             if out.len() > a["limit"].as_u64().unwrap_or(50) as usize {
                 break;
             }

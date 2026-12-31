@@ -137,7 +137,7 @@ pub fn extend(
                 .descendants()
                 .filter(|n| n.has_tag_name("Operation"))
                 .filter_map(|n| n.children().find(|c| c.has_tag_name("Properties")))
-                .map(|m| json!({"name":field(m,"Name"),"procedure":field(m,"Procedure")}))
+                .map(|m| json!({"name":field(m,"Name"),"procedure":match field(m,"ProcedureName"){""=>field(m,"Procedure"),name=>name}}))
                 .collect();
             summary["operations"] = json!(ops)
         }

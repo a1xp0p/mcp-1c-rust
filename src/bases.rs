@@ -92,6 +92,9 @@ impl Server {
             }
             for mut t in catalog {
                 let name = t["name"].as_str().unwrap().to_owned();
+                if name == "compare_configurations" {
+                    crate::schema::describe(&name, &mut t["inputSchema"]["properties"]);
+                }
                 t["inputSchema"]["properties"]["base"] =
                     json!({"type":"string","enum":[],"description":"Подключение 1С"});
                 t["inputSchema"]["required"]

@@ -29,7 +29,7 @@ impl Index {
         let hits = self
             .lookup
             .get(&(scope.to_owned(), key(q)))
-            .ok_or("Объект не найден")?;
+            .ok_or_else(|| format!("Объект не найден: {q}"))?;
         if let [i] = hits[..] {
             Ok(&self.objects[i])
         } else {
@@ -38,8 +38,12 @@ impl Index {
     }
     fn data_path(&self, a: &Value) -> Result<Value> {
         let scope = s(&a["extension"]);
-        let start = s(&self.object(scope, s(&a["from"]))?["object"]);
-        let end = s(&self.object(scope, s(&a["to"]))?["object"]);
+        let start = s(&self
+            .object(scope, s(&a["from"]))
+            .map_err(|e| format!("from: {e}"))?["object"]);
+        let end = s(&self
+            .object(scope, s(&a["to"]))
+            .map_err(|e| format!("to: {e}"))?["object"]);
         let mut parents = BTreeMap::from([(start, start)]);
         let mut queue = std::collections::VecDeque::from([start]);
         while let Some(node) = queue.pop_front() {
@@ -82,7 +86,7 @@ impl Index {
             .get(path)
             .filter(|p| self.owns(p, scope))
             .map(PathBuf::as_path)
-            .ok_or("Модуль не найден в выбранной области".into())
+            .ok_or_else(|| format!("Модуль не найден в выбранной области: {path}"))
     }
     fn inventory(&self, scope: &str) -> Result<BTreeMap<String, Value>> {
         let mut out = BTreeMap::new();
@@ -211,7 +215,7 @@ impl Index {
                     .find(|p| {
                         p.ends_with("Form.xml") && rel(&self.root, p) == path && self.owns(p, scope)
                     })
-                    .ok_or("Нет Form.xml")?;
+                    .ok_or_else(|| format!("Нет Form.xml: {path}"))?;
                 let data = read(p)?;
                 let form = forms::describe(&parse(&data)?, path)?;
                 let module = format!("{}/Module.bsl", path.trim_end_matches(".xml"));
@@ -291,6 +295,8 @@ fn git(name: &str, root: &Path, path: &str, data: &str, a: &Value) -> Result<Val
         "core.fsmonitor=false",
     ]);
     let n = a["limit"].as_u64().unwrap_or(30);
+    let offset = a["offset"].as_u64().unwrap_or(0);
+    let count = n + 1;
     match name {
         "git_history" => {
             cmd.args([
@@ -298,18 +304,19 @@ fn git(name: &str, root: &Path, path: &str, data: &str, a: &Value) -> Result<Val
                 "--no-show-signature",
                 "--format=%h %ad %an %s",
                 "--date=short",
-                &format!("-{n}"),
+                &format!("-{count}"),
+                &format!("--skip={offset}"),
                 "--",
                 path,
             ]);
         }
         "git_blame" => {
-            let start = a["offset"].as_u64().unwrap_or(0).saturating_add(1);
+            let start = offset.saturating_add(1);
             cmd.args([
                 "blame",
                 "--no-textconv",
                 "-L",
-                &format!("{start},+{n}"),
+                &format!("{start},+{count}"),
                 "HEAD",
                 "--",
                 path,
@@ -327,5 +334,10 @@ fn git(name: &str, root: &Path, path: &str, data: &str, a: &Value) -> Result<Val
     if name == "review_changes" {
         return diff(&text, data, a);
     }
-    Ok(json!({"lines":text.lines().collect::<Vec<_>>()}))
+    let mut lines = text.lines();
+    let page = lines.by_ref().take(n as usize).collect::<Vec<_>>();
+    let more = lines.next().is_some();
+    Ok(
+        json!({"lines":page,"offset":offset,"has_more":more,"next_offset":more.then(||offset.saturating_add(n))}),
+    )
 }

@@ -1,20 +1,31 @@
 use super::*;
 
 impl Index {
-    pub(crate) fn subscriptions(&self, a: &Value) -> Value {
+    pub(crate) fn subscriptions(&self, a: &Value) -> Result<Value> {
         let scope = s(&a["extension"]);
         let name = s(&a["name"]).to_lowercase();
-        let kind = s(&a["object_type"]).to_lowercase();
+        let kind = metadata::kind(s(&a["object_type"])).to_lowercase();
         let mut kinds = BTreeSet::new();
-        if !kind.is_empty() {
-            kinds.insert(kind.clone());
-        } else if let Some(ids) = self.lookup.get(&(scope.to_owned(), name.clone())) {
+        if let Some(ids) = self.lookup.get(&(scope.to_owned(), name.clone())) {
             for &i in ids {
                 let obj = &self.objects[i];
-                if s(&obj["name"]).to_lowercase() == name {
+                if s(&obj["name"]).to_lowercase() == name
+                    && (kind.is_empty() || s(&obj["kind"]).to_lowercase() == kind)
+                {
                     kinds.insert(s(&obj["kind"]).to_lowercase());
                 }
             }
+        }
+        if kinds.is_empty() {
+            return Err(format!(
+                "Объект не найден: {}{}",
+                if kind.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}.", s(&a["object_type"]))
+                },
+                s(&a["name"])
+            ));
         }
         let mut sources = BTreeSet::new();
         for k in kinds {
@@ -57,12 +68,12 @@ impl Index {
                 break;
             }
         }
-        Value::Array(
+        Ok(Value::Array(
             subscriptions
                 .into_iter()
                 .filter(|o| matches(o, &sources))
                 .map(|o| json!({"name":o["name"],"event":o["event"],"handler":o["handler"]}))
                 .collect(),
-        )
+        ))
     }
 }

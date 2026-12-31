@@ -93,7 +93,7 @@ pub const LOCAL: &[(&str, &str, &str)] = &[
     ),
     (
         "go_to_definition",
-        "Объявления процедур и функций по индексу или в указанном файле",
+        "Объявления процедур и функций по снимку. stale=true при изменении файла. Для новых методов обновите индекс или задайте path",
         "query path? extension? offset? limit?",
     ),
     (
@@ -109,7 +109,7 @@ pub const LOCAL: &[(&str, &str, &str)] = &[
     (
         "git_history",
         "История индексированного модуля",
-        "path extension? limit?",
+        "path extension? offset? limit?",
     ),
     (
         "git_blame",
@@ -232,6 +232,13 @@ pub fn log(a: &Value) -> Result<Value> {
 fn original<'a>(s: &'a str, t: &[analysis::Token], i: usize) -> &'a str {
     t.get(i).map_or("", |x| &s[x.pos..x.end])
 }
+fn table_key(name: &str) -> String {
+    let (kind, rest) = name.split_once('.').unwrap_or((name, ""));
+    if rest.is_empty() {
+        return name.to_lowercase();
+    }
+    format!("{}.{rest}", metadata::kind(kind)).to_lowercase()
+}
 pub fn module(name: &str, a: &Value, path: &str, data: &str) -> Result<Vec<Value>> {
     let t = tokens(data);
     let mut rows = vec![];
@@ -300,11 +307,19 @@ pub fn module(name: &str, a: &Value, path: &str, data: &str) -> Result<Vec<Value
             }
             let info = query(&text);
             if a["table"].as_str().is_some_and(|s| {
+                let wanted = table_key(s);
                 !info["tables"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .any(|v| v == &s.to_lowercase())
+                    .filter_map(Value::as_str)
+                    .any(|v| {
+                        let key = table_key(v);
+                        key == wanted
+                            || key
+                                .strip_prefix(&wanted)
+                                .is_some_and(|tail| tail.starts_with('.'))
+                    })
             }) {
                 continue;
             }

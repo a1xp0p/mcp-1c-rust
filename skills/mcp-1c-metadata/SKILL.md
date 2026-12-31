@@ -10,3 +10,5 @@ description: Найти реквизиты, табличные части, по�
 Для принадлежности подсистеме вызови `analyze_subsystems` с action=containing. Проверь направление ссылок через `find_data_path`, регистры через `object_dossier`. Перед добавлением поля проверь `impact_analysis` и права. При наличии пакета PowerShell правь копию через meta-edit и проверь meta-validate. Сравни имена, типы и UUID до и после.
 
 Для изменения текстового значения в памяти используй `xml_patch` с kind=meta, content, полным path от корня, expected и replacement. Сверь valid и diff до сохранения. Для добавления узлов нужен профильный редактор.
+
+Для константы и определяемого типа проверь types, для документа based_on, для веб-сервиса `operations[].procedure`, для HTTP-сервиса url_templates. У containing указывай полное имя в object. Для `find_event_subscriptions` передавай имя без вида в name и при необходимости вид в object_type. Если объект не найден, проверь имя и расширение.

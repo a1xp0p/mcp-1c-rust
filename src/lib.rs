@@ -42,6 +42,7 @@ pub fn is_mutation(name: &str) -> bool {
     records::is_mutation(name) || matches!(name, "execute_bsl" | "job_cancel" | "job_run")
 }
 pub mod rpc;
+mod schema;
 mod search;
 pub use dump::Dump;
 pub use http::Connection;
@@ -189,6 +190,7 @@ impl Server {
                 props["offset"] = json!({"type":"integer","minimum":0});
                 props["limit"] = json!({"type":"integer","minimum":1,"maximum":1000});
             }
+            schema::describe(name, &mut props);
             list.push(json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":props,"required":required,"additionalProperties":false}}))
         };
         for &(n, d, f) in development::TOOLS {
@@ -543,16 +545,33 @@ impl Server {
         }
         for (k, v) in args.as_object().ok_or("Ожидается объект параметров")?
         {
-            let valid = match schema["properties"][k]["type"].as_str() {
-                Some("integer") => v.as_u64().is_some_and(|n| match k.as_str() {
-                    k if k == "offset" || k.ends_with("_offset") => true,
-                    "max_chars" => (128..=4194304).contains(&n),
-                    "line" => n > 0,
-                    "row_limit" => (1..=1000).contains(&n),
-                    "timeout" => (1..=120).contains(&n),
-                    k if k.ends_with("_limit") => (1..=500).contains(&n),
-                    "spacing" => (16..=8192).contains(&n),
-                    _ => (1..=1000).contains(&n),
+            let spec = schema["properties"]
+                .get(k)
+                .ok_or_else(|| format!("Неизвестный параметр {k}"))?;
+            if v.as_str().is_some_and(|s| s.trim().is_empty())
+                && matches!(
+                    k.as_str(),
+                    "path"
+                        | "module"
+                        | "category"
+                        | "namespace"
+                        | "table"
+                        | "field"
+                        | "role"
+                        | "object"
+                        | "object_type"
+                        | "name"
+                        | "extension"
+                        | "form_name"
+                        | "query"
+                )
+            {
+                return Err(format!("Укажите непустой {k}"));
+            }
+            let valid = match spec["type"].as_str() {
+                Some("integer") => v.as_u64().is_some_and(|n| {
+                    n >= spec["minimum"].as_u64().unwrap_or_default()
+                        && spec["maximum"].as_u64().is_none_or(|max| n <= max)
                 }),
                 Some("boolean") => v.is_boolean(),
                 Some("string") => v.is_string(),
@@ -569,7 +588,29 @@ impl Server {
                 _ => false,
             };
             if !valid {
-                return Err("Неизвестный параметр или неверный тип".into());
+                let expected = match spec["type"].as_str() {
+                    Some("integer") => format!(
+                        "целое от {}{}",
+                        spec["minimum"],
+                        spec["maximum"]
+                            .as_u64()
+                            .map(|n| format!(" до {n}"))
+                            .unwrap_or_default()
+                    ),
+                    Some("string") => "строка".into(),
+                    Some("boolean") => "true или false".into(),
+                    Some("object") => "объект".into(),
+                    _ => format!("массив по схеме {spec}"),
+                };
+                return Err(format!("{k}: ожидается {expected}"));
+            }
+            if let Some(options) = spec["enum"].as_array()
+                && !options.contains(v)
+            {
+                return Err(format!(
+                    "{k}: недопустимое значение {v}, допустимы {}",
+                    spec["enum"]
+                ));
             }
         }
         if development::TOOLS.iter().any(|entry| entry.0 == name) {
@@ -598,10 +639,12 @@ impl Server {
             for step in args["steps"].as_array().unwrap() {
                 let tool = step["name"].as_str().ok_or("Нужно имя операции")?;
                 if !sessions::allowed(tool) {
-                    return Err("Только локальный анализ".into());
+                    return Err(format!("{tool}: Только локальный анализ"));
                 }
                 let params = step.get("arguments").cloned().unwrap_or(json!({}));
-                let value = Box::pin(self.execute(tool, params, trace)).await?;
+                let value = Box::pin(self.execute(tool, params, trace))
+                    .await
+                    .map_err(|e| format!("{tool}: {e}"))?;
                 size += value.to_string().len();
                 if size > 4 * 1024 * 1024 {
                     return Err("Пакет больше 4 МиБ".into());
@@ -820,14 +863,17 @@ fn subsystems(v: &Value, args: &Value) -> Result<Value> {
         index.insert(canonical(x), vec![]);
     }
     walk(v, &mut index);
-    let kind = args["object_type"].as_str().unwrap_or("");
+    let kind = metadata::kind(args["object_type"].as_str().unwrap_or(""));
     index.retain(|k, _| kind.is_empty() || k.split('.').next() == Some(kind));
     match args["action"].as_str() {
-        Some("containing") => Ok(json!(
-            index
-                .remove(args["object"].as_str().ok_or("Укажите object")?)
-                .unwrap_or_default()
-        )),
+        Some("containing") => {
+            let object = args["object"].as_str().ok_or("Укажите object")?;
+            let key = canonical(object);
+            let items = index
+                .get(&key)
+                .ok_or_else(|| format!("Объект не найден: {object}"))?;
+            Ok(json!(items))
+        }
         Some("orphans") => {
             // В сопоставимом составе исключаем сами контейнеры и языки.
             // Явный фильтр вида оставляет возможность исследовать их отдельно.

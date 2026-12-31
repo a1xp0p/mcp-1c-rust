@@ -1,4 +1,13 @@
-# Инструменты и шаблоны MCP · 2.9.0
+# Инструменты и шаблоны MCP · 2.9.1
+
+В `tools/list` параметры локального анализа имеют описания. Сверяйте значения с `enum` и опускайте неиспользуемые фильтры. Ошибка `analysis_batch` указывает инструмент шага.
+
+- `search_code` по умолчанию использует smart. Для exact, regex и fts можно указать файл или папку с конечным / или без него. Для all_of передайте 2–16 разных terms без query. Поиск по строкам и `read_module` пропускают начальный BOM.
+- `extract_queries` принимает русское и английское имя вида. Имя регистра включает его виртуальные таблицы.
+- `metadata_summary` возвращает типы объекта в types, основания в based_on, обработчики веб-сервиса в operations[].procedure и адреса HTTP-сервиса в url_templates. В templates остаются макеты.
+- `find_event_subscriptions` проверяет существование объекта до поиска общих подписок. Для `analyze_subsystems` с containing задайте полное имя object. Неизвестный объект вызывает ошибку.
+- `git_history` и `git_blame` возвращают lines, offset, has_more и next_offset. Пока has_more=true, передавайте next_offset как offset.
+- Если SQLite сообщает о повреждении, остановите процессы с этим индексом, перенесите указанный файл и его соседние -wal и -shm в отдельный каталог. После перезапуска сервер создаст индекс из выгрузки.
 
 Для XML с `--index-dir` запросите у `metadata_summary` (kind=object) или `get_object_structure` раздел `section` со значением `attributes`, `tabularParts` или `values`. При первом запросе к объекту сервер заполняет отдельный файл SQLite `sections-v1-*.sqlite`. Повторные запросы читают раздел по пути и SHA-256 объекта. После правок выгрузки выполните `index_refresh`. Файлы индекса содержат открытые данные. При удалении выгрузки удалите и соответствующие файлы индекса после остановки сервера.
 
@@ -64,10 +73,10 @@
 | `code_metrics` | extension?, limit?, offset?, path | Размер, ветвления и вложенность методов |
 | `analyze_bsl` | extension?, limit?, offset?, path | Диагностика модуля и потенциально дорогие операции |
 | `find_usages` | extension?, limit?, offset?, path?, query | Упоминания идентификатора без строк и комментариев |
-| `go_to_definition` | extension?, limit?, offset?, path?, query | Объявления процедур и функций по индексу или в указанном файле |
+| `go_to_definition` | extension?, limit?, offset?, path?, query | Без path используется снимок. При stale=true перечитайте файл по path. Для новых методов обновите индекс |
 | `rename_preview` | extension?, limit?, offset?, path, query, replacement | Кандидаты переименования без записи |
 | `infer_type` | extension?, line, path, query | Последнее явное присваивание до строки в методе |
-| `git_history` | extension?, limit?, path | История индексированного модуля |
+| `git_history` | extension?, limit?, offset?, path | История индексированного модуля |
 | `git_blame` | extension?, limit?, offset?, path | Авторство строк модуля |
 | `compare_modules` | extension?, limit?, offset?, other, path | Построчное сравнение модулей |
 | `review_changes` | extension?, limit?, offset?, path | Изменённые строки модуля относительно HEAD |

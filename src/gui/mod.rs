@@ -112,7 +112,7 @@ fn confirm(owner: HWND, msg: &str) -> bool {
         MessageBoxW(
             Some(owner),
             &HSTRING::from(msg),
-            &HSTRING::from("mcp-1c-rust"),
+            &HSTRING::from("pim-1c-mcp"),
             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
         ) == IDYES
     }
@@ -281,7 +281,19 @@ fn answer(web: &wry::WebView, id: u64, res: Result<Value>) {
 }
 pub fn run() -> Result<()> {
     let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("Не найдена папка AppData")?)
-        .join("mcp-1c-rust");
+        .join("pim-1c-mcp");
+    // Продолжаем работать с существующим профилем и его снимками баз.
+    let old = dir.with_file_name("mcp-1c-rust");
+    let dir = if !dir
+        .join("editor.json")
+        .try_exists()
+        .map_err(|_| "Нет доступа к профилю")?
+        && old.join("editor.json").is_file()
+    {
+        old
+    } else {
+        dir
+    };
     show(dir, false)
 }
 fn show(dir: PathBuf, test: bool) -> Result<()> {
@@ -309,7 +321,7 @@ fn show(dir: PathBuf, test: bool) -> Result<()> {
     let ipc = proxy.clone();
     let window = WindowBuilder::new()
         .with_title(format!(
-            "mcp-1c-rust {}  ·  {}  ·  Настройки",
+            "pim-1c-mcp {}  ·  {}  ·  Настройки",
             env!("CARGO_PKG_VERSION"),
             env!("MCP_BUILD_DATE")
         ))
@@ -448,7 +460,7 @@ mod tests {
     fn export_keeps_other_servers_and_uses_no_password() {
         let cfg:Settings=decode(json!({"mode":"single","format":"standard","name":"demo","clean":true,"console":"normal","bases":[{"name":"Учебная","user":"reader","base":"https://example.org/demo","dump":"C:/Моя база/XML","credential":uuid::Uuid::new_v4().to_string()}]})).unwrap();
         let plan = cfg
-            .plan(Path::new("C:/tmp"), Path::new("C:/Tools/mcp-1c-rust.exe"))
+            .plan(Path::new("C:/tmp"), Path::new("C:/Tools/pim-1c-mcp.exe"))
             .unwrap();
         let data = plan
             .merge(json!({"mcpServers":{"other":{"command":"abc"}},"other":true}))

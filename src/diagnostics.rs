@@ -12,7 +12,7 @@ use std::{
 const FILES: usize = 4;
 const MAX: u64 = 2 * 1024 * 1024;
 const BODY: usize = 64 * 1024;
-const PREFIX: &str = "{\"app\":\"mcp-1c-rust\",";
+const PREFIX: &str = "{\"app\":\"pim-1c-mcp\",";
 const FAILURE: &str = "Не удалось открыть журнал MCP. Проверьте права, место и формат файла";
 
 #[derive(Clone, Default)]
@@ -286,7 +286,7 @@ impl Journal {
                 let Ok(row) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
-                if row["app"] != "mcp-1c-rust" {
+                if row["app"] != "pim-1c-mcp" {
                     continue;
                 }
                 if let Some(b) = row["base"].as_str() {
@@ -366,7 +366,7 @@ impl<'a> Trace<'a> {
         };
         drop(s);
         if active {
-            t.record = json!({"app":"mcp-1c-rust","id":uuid::Uuid::new_v4().to_string(),"tool":clean(tool,pass),"base":clean(base,pass),"source":"MCP"});
+            t.record = json!({"app":"pim-1c-mcp","id":uuid::Uuid::new_v4().to_string(),"tool":clean(tool,pass),"base":clean(base,pass),"source":"MCP"});
             t.emit("DEBUG", "start");
             t.payload("request", args);
         }

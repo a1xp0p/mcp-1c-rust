@@ -1,6 +1,6 @@
 # Как подключить 1С к ИИ на новом компьютере
 
-Windows x64 · [Скачать стабильный выпуск](https://github.com/a1xp0p/mcp-1c-rust/releases/latest) · [Вернуться в README](../README.md)
+Windows x64 · [Скачать стабильный выпуск](https://github.com/a1xp0p/pim-1c-mcp/releases/latest) · [Вернуться в README](../README.md)
 
 Для первого запуска достаточно **одной выгрузки XML**. Через несколько шагов вы сможете спросить у ИИ, какие справочники есть в конфигурации. Для вопросов об остатках и документах понадобится HTTP-сервис в 1С. PIM для обоих вариантов не требуется.
 
@@ -8,18 +8,18 @@ Windows x64 · [Скачать стабильный выпуск](https://github
 
 ## 1. Скачайте программу и откройте редактор
 
-1. Создайте папку `C:\Tools\1C-MCP`. В разделе **Assets** [выпуска 2.8.1](https://github.com/a1xp0p/mcp-1c-rust/releases/tag/v2.8.1) скачайте [mcp-1c-rust.exe](https://github.com/a1xp0p/mcp-1c-rust/releases/download/v2.8.1/mcp-1c-rust.exe) и [SHA256SUMS.txt](https://github.com/a1xp0p/mcp-1c-rust/releases/download/v2.8.1/SHA256SUMS.txt) в эту папку. Если установлен PIM, оставьте его экземпляр EXE рядом с pim.exe.
+1. Создайте папку `C:\Tools\1C-MCP`. В разделе **Assets** [выпуска 2.9.2](https://github.com/a1xp0p/pim-1c-mcp/releases/tag/v2.9.2) скачайте [pim-1c-mcp.exe](https://github.com/a1xp0p/pim-1c-mcp/releases/download/v2.9.2/pim-1c-mcp.exe) и [SHA256SUMS.txt](https://github.com/a1xp0p/pim-1c-mcp/releases/download/v2.9.2/SHA256SUMS.txt) в эту папку. Если установлен PIM, оставьте его экземпляр EXE рядом с pim.exe.
 2. Откройте PowerShell и сравните результат с SHA-256 для EXE в скачанном списке. При расхождении остановитесь.
 
 ```powershell
 Set-Location C:\Tools\1C-MCP
-(Get-FileHash .\mcp-1c-rust.exe -Algorithm SHA256).Hash
+(Get-FileHash .\pim-1c-mcp.exe -Algorithm SHA256).Hash
 ```
 
 3. В том же окне выполните команду ниже. Появится окно «Подключения». Для него нужен [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 
 ```powershell
-.\mcp-1c-rust.exe -gui
+.\pim-1c-mcp.exe -gui
 ```
 
 При запуске без `-gui` программа ждёт запросы MCP через стандартный ввод. Пустая консоль в этом случае ожидаема. Закройте её и откройте редактор командой выше.
@@ -47,7 +47,7 @@ Set-Location C:\Tools\1C-MCP
 
 Если публикации ещё нет, выполните следующие действия с администратором на тестовой копии.
 
-1. Сделайте резервную копию. Скачайте [MCP_HTTPService.cfe](https://github.com/a1xp0p/mcp-1c-rust/releases/download/v2.8.1/MCP_HTTPService.cfe) из того же выпуска и сверьте SHA-256. Если одноимённое расширение уже есть, сначала выясните его происхождение и совместимость.
+1. Сделайте резервную копию. Скачайте [MCP_HTTPService.cfe](https://github.com/a1xp0p/pim-1c-mcp/releases/download/v2.9.2/MCP_HTTPService.cfe) из того же выпуска и сверьте SHA-256. Если одноимённое расширение уже есть, сначала выясните его происхождение и совместимость.
 2. В Конфигураторе откройте **Конфигурация → Расширения конфигурации**. Для новой установки добавьте расширение, загрузите CFE, проверьте применимость и обновите конфигурацию базы. Альтернативный способ через [установщик редактора](../README.md#список-запуска-и-установка) требует лицензии Конфигуратора и не предусматривает автоматического отката.
 3. Выделите пользователя для чтения с ролью `MCP_ОсновнаяРоль` и правами чтения нужных объектов. Не выдавайте ему роли записи и исполнения кода.
 4. На компьютере с настроенным веб-сервером и модулем расширения веб-сервера 1С откройте **Администрирование → Публикация на веб-сервере**. Задайте имя публикации, например `demo`. На вкладке HTTP-сервисов проверьте доступность сервиса расширения с корнем `mcp-1c`. Ограничьте доступ, настройте HTTPS и опубликуйте. Учитывайте, что общая настройка публикации сервисов расширений может открыть и другие сервисы. [Пример настройки от 1С](https://educonf.1c.ru/conf2019/workshops/1c_univer#page=19).
@@ -85,7 +85,7 @@ Set-Location C:\Tools\1C-MCP
 {
   "mcpServers": {
     "onec": {
-      "command": "C:/Tools/1C-MCP/mcp-1c-rust.exe",
+      "command": "C:/Tools/1C-MCP/pim-1c-mcp.exe",
       "args": ["--stdio", "--no-mcp-env", "--dump", "C:/Demo/XML"]
     }
   }
@@ -103,7 +103,7 @@ Set-Location C:\Tools\1C-MCP
 Для примера с XML выполните в PowerShell следующие команды. Область `user` делает сервер доступным во всех ваших проектах. Для одного проекта замените `user` на `local` и запустите команду из каталога проекта.
 
 ```powershell
-claude mcp add --transport stdio --scope user onec -- "C:/Tools/1C-MCP/mcp-1c-rust.exe" --stdio --no-mcp-env --dump "C:/Demo/XML"
+claude mcp add --transport stdio --scope user onec -- "C:/Tools/1C-MCP/pim-1c-mcp.exe" --stdio --no-mcp-env --dump "C:/Demo/XML"
 claude mcp get onec
 ```
 
@@ -132,7 +132,7 @@ claude mcp add --transport stdio --scope user onec -- $server.command @launchArg
 
 ```toml
 [mcp_servers.onec]
-command = "C:/Tools/1C-MCP/mcp-1c-rust.exe"
+command = "C:/Tools/1C-MCP/pim-1c-mcp.exe"
 args = ["--stdio", "--no-mcp-env", "--dump", "C:/Demo/XML"]
 ```
 
@@ -156,9 +156,9 @@ args = ["--stdio", "--no-mcp-env", "--dump", "C:/Demo/XML"]
 
 | Место | Что там находится |
 | --- | --- |
-| `%LOCALAPPDATA%\mcp-1c-rust\editor.json` | Карточки и параметры редактора текущего пользователя Windows. Обычный запуск stdio этот файл автоматически не читает |
+| `%LOCALAPPDATA%\pim-1c-mcp\editor.json` | Карточки и параметры редактора текущего пользователя Windows. Обычный запуск stdio этот файл автоматически не читает |
 | Настройки конкретного ИИ-клиента | Путь к EXE и аргументы. Для одной базы это `--dump`, `--base`, `--user` и другие параметры выбранного подключения |
-| `%LOCALAPPDATA%\mcp-1c-rust\bases-<SHA256>.json` | Снимок для режима «Все базы по имени». Клиент передаёт путь через `--bases` |
+| `%LOCALAPPDATA%\pim-1c-mcp\bases-<SHA256>.json` | Снимок для режима «Все базы по имени». Клиент передаёт путь через `--bases` |
 | **Сохранить bases.json** | Отдельный список в выбранной вами папке. Его можно импортировать в редактор или явно подключить через `--bases` |
 | Хранилище учётных данных Windows | Пароль. В конфигурацию попадает идентификатор `--credential`. При переносе на другой компьютер сохраните пароль заново |
 | Профиль PIM | Свой файл `<имя папки профиля>-mcp.json` рядом с каталогом профиля и собственные записи паролей |
@@ -189,7 +189,7 @@ flowchart LR
 
 Один EXE можно запускать одновременно из нескольких клиентов. У каждого процесса свои потоки ввода и вывода. В обычном режиме stdio порт для MCP не нужен. При обращении к одной публикации клиенты работают с одними данными. Разрешения и подтверждения PIM на другие клиенты не распространяются.
 
-В PIM Desktop 0.8.17 встроенный режим использует библиотеку, а внешний проверяет SHA-256 конкретного EXE 2.8.1 рядом с `pim.exe`. PIM передаёт выбранное подключение в аргументах, пароль — в окружении дочернего процесса. Поэтому обновляйте самостоятельный сервер в отдельной папке. См. [запуск из PIM](https://github.com/a1xp0p/pim-desktop/blob/149f2ee679be1780e35fdd65fcaa91a96de5b9d4/src/onec_stdio.rs) и [настройки PIM](https://github.com/a1xp0p/pim-desktop/blob/149f2ee679be1780e35fdd65fcaa91a96de5b9d4/src/mcp.rs).
+PIM Desktop 2.0.8 проверяет SHA-256 файла pim-1c-mcp.exe версии 2.9.2 рядом с pim.exe. Для более ранних версий PIM оставьте EXE из их комплекта.
 
 ## Если подключение не заработало
 

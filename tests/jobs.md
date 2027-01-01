@@ -9,7 +9,7 @@
 ```powershell
 $env:MCP_1C_PASSWORD_LAB = (Get-Credential -UserName McpLab -Message Demo).GetNetworkCredential().Password
 try {
-    ./tests/jobs.ps1 -IsolatedDemo -Exe ./target/release/mcp-1c-rust.exe
+    ./tests/jobs.ps1 -IsolatedDemo -Exe ./target/release/pim-1c-mcp.exe
 } finally {
     Remove-Item Env:MCP_1C_PASSWORD_LAB
 }

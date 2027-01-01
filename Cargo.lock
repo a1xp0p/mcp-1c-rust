@@ -1367,8 +1367,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "mcp-1c-rust"
-version = "2.9.1"
+name = "pim-1c-mcp"
+version = "2.9.2"
 dependencies = [
  "base64",
  "encoding_rs",

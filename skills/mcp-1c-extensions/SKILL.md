@@ -1,6 +1,6 @@
 ---
 name: mcp-1c-extensions
-description: Исследовать расширения 1С, заимствования и перехваты при изменении или обновлении CFE через mcp-1c-rust.
+description: Исследовать расширения 1С, заимствования и перехваты при изменении или обновлении CFE через pim-1c-mcp.
 ---
 
 Различай `extension_inventory` установленной базы и `list_extensions` из XML. Для фильтра extension используй ключ из XML. В `compare_extensions` сравни с основой или укажи other. Сверь сигнатуры через `method_calls` и `read_module`, проверь порядок перехватов и вызовы ПродолжитьВызов.

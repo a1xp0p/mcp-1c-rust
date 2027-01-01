@@ -1,6 +1,6 @@
 ---
 name: mcp-1c-review
-description: Проверить изменения модулей 1С относительно Git HEAD и сопоставить их с диагностикой bsl-analyzer и результатами YAxUnit в mcp-1c-rust.
+description: Проверить изменения модулей 1С относительно Git HEAD и сопоставить их с диагностикой bsl-analyzer и результатами YAxUnit в pim-1c-mcp.
 ---
 
 Возьми путь BSL из индекса. Для `review_changes` нужен репозиторий Git с этим файлом в HEAD. Для двух выгрузок используй `compare_configurations` с base и other. Обрати внимание на направление сравнения. Посмотри строки через `read_module`.

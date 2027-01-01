@@ -1,3 +1,3 @@
 fn main() -> Result<(), String> {
-    mcp_1c_rust::cli::run(1)
+    pim_1c_mcp::cli::run(1)
 }

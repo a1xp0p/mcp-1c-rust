@@ -25,7 +25,7 @@ if ($Client -eq 'Markdown') {
     }
     if ($PSCmdlet.ShouldProcess($target,'Собрать инструкции для ИИ')) {
         [IO.Directory]::CreateDirectory($Destination) | Out-Null
-        New-Item -ItemType File -Path $target -Value ("# mcp-1c-rust`n`n"+($sections -join "`n`n")) | Out-Null
+        New-Item -ItemType File -Path $target -Value ("# pim-1c-mcp`n`n"+($sections -join "`n`n")) | Out-Null
     }
     return
 }

@@ -75,6 +75,7 @@ fn vault(url: &str, user: &str, id: &str) -> Result<keyring::Entry> {
     }
     // Даже подмена адреса или смена протокола в файле не раскрывает сохранённый пароль.
     let key = Sha256::digest(json!([url, user, id]).to_string());
+    // Сохраняем идентификатор службы для ранее записанных паролей Windows.
     keyring::Entry::new(
         "mcp-1c-rust",
         &key.iter().map(|b| format!("{b:02x}")).collect::<String>(),

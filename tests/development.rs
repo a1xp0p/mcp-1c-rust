@@ -1,5 +1,5 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
-use mcp_1c_rust::{Connection, Server, is_mutation};
+use pim_1c_mcp::{Connection, Server, is_mutation};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;

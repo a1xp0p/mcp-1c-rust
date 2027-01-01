@@ -21,7 +21,7 @@ pub async fn handle(server: &Server, msg: Value) -> Option<Value> {
                     )
                 })
                 .unwrap_or("2025-11-25");
-            json!({"protocolVersion":version,"capabilities":{"tools":{},"prompts":{},"resources":{}},"instructions":skills::body(skills::ALL[0].1),"serverInfo":{"name":"mcp-1c-rust","version":env!("CARGO_PKG_VERSION")}})
+            json!({"protocolVersion":version,"capabilities":{"tools":{},"prompts":{},"resources":{}},"instructions":skills::body(skills::ALL[0].1),"serverInfo":{"name":"pim-1c-mcp","version":env!("CARGO_PKG_VERSION")}})
         }
         "ping" => json!({}),
         "resources/list" => json!({"resources":skills::list()}),

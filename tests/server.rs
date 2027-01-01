@@ -1,4 +1,4 @@
-use mcp_1c_rust::{Connection, Dump, Server};
+use pim_1c_mcp::{Connection, Dump, Server};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -14,7 +14,7 @@ struct Folder(PathBuf);
 impl Folder {
     fn new(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!(
-            "mcp-rust-{name}-{}-{}",
+            "pim-1c-mcp-{name}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -37,7 +37,7 @@ impl Drop for Folder {
 }
 #[test]
 fn stdio_protocol() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_mcp-1c-rust"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pim-1c-mcp"))
         .arg("--stdio")
         .env_remove("MCP_1C_BASE_URL")
         .env_remove("MCP_1C_DUMP")
@@ -74,7 +74,7 @@ fn stdio_protocol() {
 #[test]
 fn http_contract() {
     let dir = Folder::new("log");
-    let journal = mcp_1c_rust::diagnostics::Journal::new(dir.0.join("server.log"));
+    let journal = pim_1c_mcp::diagnostics::Journal::new(dir.0.join("server.log"));
     journal.configure(true, true, false, false).unwrap();
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/hs/mcp-1c/", socket.local_addr().unwrap());
@@ -143,7 +143,7 @@ fn http_contract() {
         assert_eq!(result["rows"][0][0].to_string(), "12345678901234567890.123");
         let page = journal
             .page(
-                &mcp_1c_rust::diagnostics::Filter {
+                &pim_1c_mcp::diagnostics::Filter {
                     level: "INFO".into(),
                     tool: "execute_query".into(),
                     base: "Example".into(),
@@ -265,7 +265,7 @@ fn isolated_writes() {
     let f = Folder::new("project");
     f.put("a.xsd", "<schema/>");
     let server = Server {
-        project: Some(mcp_1c_rust::project::Project::open(&f.0).unwrap()),
+        project: Some(pim_1c_mcp::project::Project::open(&f.0).unwrap()),
         ..Default::default()
     };
     Runtime::new().unwrap().block_on(async {
@@ -313,7 +313,7 @@ fn help_requires_matching_tree() {
     f.put("Demo.xml", xml);
     fs::create_dir(f.0.join("Demo")).unwrap();
     let server = Server {
-        project: Some(mcp_1c_rust::project::Project::open(&f.0).unwrap()),
+        project: Some(pim_1c_mcp::project::Project::open(&f.0).unwrap()),
         ..Default::default()
     };
     Runtime::new().unwrap().block_on(async{
@@ -353,7 +353,7 @@ fn ranking_and_method_scope() {
             .unwrap();
         assert_eq!(hits["rows"].as_array().unwrap().len(), 1);
         assert_eq!(hits["rows"][0]["method"], "Three");
-        let prompts = mcp_1c_rust::rpc::handle(
+        let prompts = pim_1c_mcp::rpc::handle(
             &server,
             json!({"jsonrpc":"2.0","id":9,"method":"prompts/list"}),
         )
@@ -365,7 +365,7 @@ fn ranking_and_method_scope() {
 
 #[test]
 fn epf_pair_poll_result() {
-    let (bridge, port, code) = mcp_1c_rust::epf::Bridge::start(0).unwrap();
+    let (bridge, port, code) = pim_1c_mcp::epf::Bridge::start(0).unwrap();
     let rt = Runtime::new().unwrap();
     rt.block_on(async {
         let client = reqwest::Client::builder()
@@ -657,7 +657,7 @@ fn reference_is_complete() {
 
 #[test]
 fn journal_opt_in_and_rotation() {
-    use mcp_1c_rust::diagnostics::{Filter, Journal};
+    use pim_1c_mcp::diagnostics::{Filter, Journal};
     let dir = Folder::new("rotation");
     let path = dir.0.join("server.log");
     let journal = Journal::new(path.clone());
@@ -740,7 +740,7 @@ fn cli_diagnostics_keep_stdout_clean() {
         vec!["--verbose"],
         vec!["--debug", "--debug-json", "--verbose", "--quiet"],
     ] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_mcp-1c-rust"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_pim-1c-mcp"))
             .args(["--stdio", "--no-mcp-env", "--log-file"])
             .arg(&file)
             .args(&flags)
@@ -758,7 +758,7 @@ fn cli_diagnostics_keep_stdout_clean() {
         assert_eq!(file.exists(), flags.contains(&"--debug"));
     }
     let output = dir.0.join("export.json");
-    let status = Command::new(env!("CARGO_BIN_EXE_mcp-1c-rust"))
+    let status = Command::new(env!("CARGO_BIN_EXE_pim-1c-mcp"))
         .arg("--log-file")
         .arg(file)
         .arg("--export-log")
@@ -1051,7 +1051,7 @@ fn memory_scopes_and_persistence() {
     let call = |id: &str, write: bool, name: &str, a| {
         rt.block_on(
             Server {
-                memory: Some(mcp_1c_rust::memory::Store::open(&f.0, id, write).unwrap()),
+                memory: Some(pim_1c_mcp::memory::Store::open(&f.0, id, write).unwrap()),
                 ..Default::default()
             }
             .call(name, a),
@@ -1106,7 +1106,7 @@ fn external_copy_on_edit() {
     let rt = Runtime::new().unwrap();
     f.put("schema.xml", "<DataCompositionSchema/>");
     let server = Server {
-        project: Some(mcp_1c_rust::project::Project::open(&f.0).unwrap()),
+        project: Some(pim_1c_mcp::project::Project::open(&f.0).unwrap()),
         ..Default::default()
     };
     let call = |name: &str, a| rt.block_on(server.call(name, a));
@@ -1154,7 +1154,7 @@ fn stdio_memory_restart_and_rename() {
             "bases.json",
             &json!([{"name":name,"memory_id":key,"base":"http://127.0.0.1:1"}]).to_string(),
         );
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mcp-1c-rust"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pim-1c-mcp"));
         cmd.args(["--no-mcp-env", "--stdio", "--bases"])
             .arg(dir.0.join("bases.json"))
             .arg("--memory-dir")
@@ -1719,7 +1719,7 @@ fn configured_reports_v2() {
     let _ = demo_v2(&f);
     f.put("report.sarif",r#"{"runs":[{"results":[{"ruleId":"Example","level":"error","message":{"text":"bad"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"Test.bsl"},"region":{"startLine":8}}}]}]}]}"#);
     f.put("report.xml",r#"<testsuite><testcase name="Ok"/><testcase name="Fail"><failure message="bad"/></testcase></testsuite>"#);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_mcp-1c-rust"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pim-1c-mcp"))
         .args(["--stdio", "--no-mcp-env", "--dump"])
         .arg(&f.0)
         .arg("--sarif")
@@ -1849,7 +1849,7 @@ fn guides_and_prompts() {
     let rt = Runtime::new().unwrap();
     let s = Server::default();
     let rpc = |method: &str, params: Value| {
-        rt.block_on(mcp_1c_rust::rpc::handle(
+        rt.block_on(pim_1c_mcp::rpc::handle(
             &s,
             json!({"jsonrpc":"2.0","id":9,"method":method,"params":params}),
         ))

@@ -1,4 +1,4 @@
-# Навыки mcp-1c-rust 2.9.1
+# Навыки pim-1c-mcp 2.9.2
 
 В EXE встроены 16 руководств из каталога skills. Подключение к базе настраивается [отдельно](README.md). При старте сервер возвращает основную инструкцию в initialize.instructions. Клиент может выбрать руководство по resources/list и получить его через resources/read. У одноимённых шаблонов prompts/get один обязательный строковый аргумент task. Все руководства доступны и без базы. Доступность команд зависит от tools/list.
 
@@ -76,7 +76,7 @@ pwsh -NoProfile -File "$tools/skd-validate/scripts/skd-validate.ps1" -TemplatePa
 
 ```powershell
 ./tests/skills.ps1
-./tests/skills.ps1 -Archive ./target/cc.zip -Exe ./target/debug/mcp-1c-rust.exe
+./tests/skills.ps1 -Archive ./target/cc.zip -Exe ./target/debug/pim-1c-mcp.exe
 ./scripts/Test-Reports.ps1 -JUnit ./results.xml -Sarif ./results.sarif -Since $start -FailOnSkipped
 ```
 

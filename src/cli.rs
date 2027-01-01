@@ -133,7 +133,7 @@ pub fn run(skip: usize) -> Result<(), String> {
                 return Ok(());
             }
             "--version" => {
-                println!("mcp-1c-rust {}", env!("CARGO_PKG_VERSION"));
+                println!("pim-1c-mcp {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
             #[cfg(all(windows, feature = "gui"))]
@@ -152,7 +152,7 @@ pub fn run(skip: usize) -> Result<(), String> {
             .map(std::path::PathBuf::from)
             .or_else(|| env::var_os("HOME").map(|h| Path::new(&h).join(".cache")))
             .unwrap_or_default()
-            .join("mcp-1c-rust")
+            .join("pim-1c-mcp")
             .join("server.log")
     } else {
         log_file.into()

@@ -14,7 +14,7 @@ DATA.mkdir(exist_ok=True,parents=True)
 COMMANDS = {
     'baseline': [OUT/'before-metadata.exe','--stdio','--no-mcp-env','--dump',BP,'--index-dir',ROOT/'target/bp-cache'],
     'before': [OUT/'before-managers.exe','--stdio','--no-mcp-env','--dump',BP,'--index-dir',ROOT/'target/bp-cache'],
-    'rust': [ROOT/'target/release/mcp-1c-rust.exe','--stdio','--no-mcp-env','--dump',BP,'--index-dir',ROOT/'target/bp-cache'],
+    'rust': [ROOT/'target/release/pim-1c-mcp.exe','--stdio','--no-mcp-env','--dump',BP,'--index-dir',ROOT/'target/bp-cache'],
     'go': [OUT/'mcp-1c-windows-amd64.exe','--stdio','--no-mcp-env','--dump',BP,'--cache-dir',OUT/'fe','--quiet'],
     'reg': [OUT/'bsl-indexer.exe','serve','--path',REG],
 }

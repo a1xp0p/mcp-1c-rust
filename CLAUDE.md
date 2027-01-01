@@ -1,4 +1,4 @@
-# mcp-1c-rust
+# pim-1c-mcp
 
 @AGENTS.md
 

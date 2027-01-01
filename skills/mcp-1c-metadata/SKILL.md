@@ -1,6 +1,6 @@
 ---
 name: mcp-1c-metadata
-description: Найти реквизиты, табличные части, подсистемы и связи объекта 1С перед разработкой через mcp-1c-rust.
+description: Найти реквизиты, табличные части, подсистемы и связи объекта 1С перед разработкой через pim-1c-mcp.
 ---
 
 Уточни тип и полное имя через `find_object`, при совпадении синонимов сравни GUID. Для HTTP используй `get_metadata_tree` и `get_object_structure` с object_type и object_name. Прочитай нужный section с offset и limit. Различай реквизиты шапки и строки.

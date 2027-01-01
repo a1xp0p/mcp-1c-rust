@@ -1,6 +1,6 @@
 pub fn help() {
     println!(
-        "mcp-1c-rust {} · сервер MCP для 1С\n",
+        "pim-1c-mcp {} · сервер MCP для 1С\n",
         env!("CARGO_PKG_VERSION")
     );
     println!(
@@ -26,7 +26,7 @@ pub fn help() {
     );
     println!(
         r#"Запуск
-  mcp-1c-rust [--stdio] [параметры подключения] [диагностика]
+  pim-1c-mcp [--stdio] [параметры подключения] [диагностика]
   -h, --help                 Показать эту справку и выйти.
   --license                  Показать MIT и уведомления о сторонних материалах.
   --version                  Показать версию и выйти.
@@ -59,7 +59,7 @@ pub fn help() {
   --verbose                  Писать события в stderr, в том числе через pipe.
   --quiet                    Отключить диагностический stderr, приоритет над --verbose.
   --log-file ПУТЬ            Файл записи или чтения. В Windows по умолчанию
-                             %LOCALAPPDATA%\mcp-1c-rust\server.log.
+                             %LOCALAPPDATA%\pim-1c-mcp\server.log.
   --export-log НОВЫЙ.json    Экспортировать отобранные события и выйти.
   --log-base ИМЯ             Отбор по базе (для одной базы — default).
   --log-tool ИМЯ             Отбор по имени инструмента.
@@ -67,10 +67,10 @@ pub fn help() {
   --log-search ТЕКСТ         Поиск по содержимому. Фильтры требуют --export-log.
 
 Примеры
-  mcp-1c-rust --stdio --no-mcp-env --dump "C:\Demo\XML"
-  mcp-1c-rust --stdio --base https://example.org/demo/hs/mcp-1c --user reader
-  mcp-1c-rust --stdio --bases "C:\Demo\bases.json" --debug --verbose
-  mcp-1c-rust --export-log errors.json --log-level ERROR
-  https://github.com/a1xp0p/mcp-1c-rust"#
+  pim-1c-mcp --stdio --no-mcp-env --dump "C:\Demo\XML"
+  pim-1c-mcp --stdio --base https://example.org/demo/hs/mcp-1c --user reader
+  pim-1c-mcp --stdio --bases "C:\Demo\bases.json" --debug --verbose
+  pim-1c-mcp --export-log errors.json --log-level ERROR
+  https://github.com/a1xp0p/pim-1c-mcp"#
     );
 }

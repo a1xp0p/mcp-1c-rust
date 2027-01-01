@@ -1,4 +1,4 @@
-# Работа с 1С через mcp-1c-rust
+# Работа с 1С через pim-1c-mcp
 
 Для задач с 1С начни с [главного навыка](skills/mcp-1c/SKILL.md). По [каталогу](SKILLS.md) выбери руководство по задаче. Если каталога рядом нет, запроси resources/list и resources/read по URI mcp-1c://skills/mcp-1c.
 

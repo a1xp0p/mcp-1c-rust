@@ -8,7 +8,7 @@
 
 ```powershell
 cargo build --release --locked --all-features
-$exe = './target/release/mcp-1c-rust.exe'
+$exe = './target/release/pim-1c-mcp.exe'
 ./scripts/Bench-Dump.ps1 $exe ../BUH
 ./scripts/Bench-Dump.ps1 $exe ../BUH -IndexDir ./target/private-bp-index
 ./scripts/Bench-Dump.ps1 $exe ../BUH -IndexDir ./target/private-bp-index

@@ -7,15 +7,15 @@ try {
     $metadata = cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
     if ($LASTEXITCODE) { throw 'Ошибка cargo metadata' }
     $version = $metadata.packages[0].version
-    $name = "mcp-1c-rust-$version-windows-x64"
+    $name = "pim-1c-mcp-$version-windows-x64"
     if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64') { throw 'Для этого комплекта нужна Windows x64' }
     $dir = Join-Path $OutputDirectory $name
     if ((Test-Path -LiteralPath $dir) -or (Test-Path -LiteralPath "$dir.zip")) { throw 'Выберите новый OutputDirectory' }
     if ($ExtensionFile -and (Get-FileHash -LiteralPath $ExtensionFile).Hash -ne (Get-Content extension/SHA256.txt -Raw).Trim()) {throw 'Неверный SHA-256 CFE'}
     cargo build --locked --release --all-features
     if ($LASTEXITCODE) { throw 'Ошибка сборки' }
-    $exe = Join-Path $metadata.target_directory 'release/mcp-1c-rust.exe'
-    if ((& $exe --version) -ne "mcp-1c-rust $version") { throw 'Версия не совпала' }
+    $exe = Join-Path $metadata.target_directory 'release/pim-1c-mcp.exe'
+    if ((& $exe --version) -ne "pim-1c-mcp $version") { throw 'Версия не совпала' }
     New-Item -ItemType Directory -Path "$dir/scripts" | Out-Null
     Copy-Item -LiteralPath $exe,'LICENSE','THIRD_PARTY_NOTICES.md','README.md','TOOLS.md','CHANGELOG.md','PLAN.md','STATUS.md','V2.md','BENCH.md','benchmarks','docs','skills' -Recurse -Destination $dir
     Copy-Item -LiteralPath 'AGENTS.md','CLAUDE.md','SKILLS.md' -Destination $dir
